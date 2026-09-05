@@ -49,7 +49,7 @@ loop suppression for no reason.
 
 | Flag | Why |
 |---|---|
-| `--hash_check` | Also verify payload size and hash, not just existence. Slow, but catches a truncated or replaced upload. |
+| `--hash_check` | Also verify the payload hash. Slow, because it re-reads every package. Payload *size* is checked on every run regardless of this flag. |
 | `--skip_payload_check` | Do not check payloads at all. For a metadata-only repository whose payloads live elsewhere. |
 | `--tolerate_parse_errors` | Write catalogs even when some pkgsinfo files fail to parse. The failing items are omitted. |
 | `--silent` | Minimise output. What `cimiimport` uses when it calls `makecatalogs` for you. |

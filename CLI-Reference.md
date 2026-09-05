@@ -441,7 +441,7 @@ Scans `pkgsinfo/` and writes the catalog files. Direct counterpart of Munki's
 |---|---|---|---|---|
 | `--repo_path` | `-repo_path`, `-r` | string | falls back to `repo_path` in the config file | Path to the Cimian repository. |
 | `--skip_payload_check` | `-s` | bool | false | Do not check that installer and uninstaller files exist. |
-| `--hash_check` | | bool | false | Enable hash and size validation. Slow. |
+| `--hash_check` | | bool | false | Enable hash validation. Slow. Size validation runs on every invocation and does not need this flag. |
 | `--silent` | `-q` | bool | false | Minimise output. |
 | `--tolerate_parse_errors` | | bool | false | Write catalogs even if some pkgsinfo files fail to parse. Failing items are omitted. |
 | `-V` | | bool | false | Print version and exit. There is no `--version` long form. |
