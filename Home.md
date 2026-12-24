@@ -1,149 +1,133 @@
 # Cimian
 
-Cimian is a managed software deployment system for Windows, modelled closely on
-[Munki](https://github.com/munki/munki).
+Cimian is an open-source software deployment system for Windows, heavily inspired by
+[Munki](https://github.com/munki/munki). You describe the software your machines should
+have in plain YAML, serve that description and the installers from any static web
+server, and a client agent on each machine makes the machine match. There is no push
+infrastructure and no database — the repository is files, and the machines pull.
 
-You maintain a repository of package metadata, catalogs and manifests on a web
-server. A client agent on each machine works out what should be installed,
-removed or updated, does it, and reports what happened. The repository is the
-interface; there is no console, no database and no agent-to-server channel. Put
-the repository in git, review changes as pull requests, and deploy software the
-same way you deploy code.
+New here? Read [Overview](Overview) for the model, then [Getting Started](Getting-Started)
+to put one package on one machine. If you already run Munki,
+[Cimian for Munki Admins](Cimian-for-Munki-Admins) is the fastest route in.
 
-If you have run Munki, the shape is familiar down to the file names:
-`pkgsinfo/`, `catalogs/`, `manifests/`, `pkgs/`, an `installs` array,
-`managed_installs`, conditional items with NSPredicate-shaped conditions, and a
-client called `managedsoftwareupdate`. Start at
-[Coming From Munki](Coming-From-Munki) for the concept-by-concept mapping and an
-honest ledger of what each system has that the other does not.
+## Introduction
 
-If you have never run Munki, start at [Installation](Installation) and then
-[Repository Layout](Repository-Layout).
-
-Cimian is written in C# on .NET 10, ships self-contained binaries for x64 and
-ARM64, and supports MSI, EXE, MSIX/APPX, NuPkg and PowerShell payloads.
-
-## Quick start
-
-Install the client. Deploy the MSI for the machine's architecture:
-
-```powershell
-msiexec.exe /i "Cimian-2026.05.01.0930-x64.msi" /quiet /norestart
-```
-
-Point it at your repository. Write `C:\ProgramData\ManagedInstalls\Config.yaml`
-with PascalCase keys:
-
-```yaml
-SoftwareRepoURL: https://cimian.example.com/repo
-ClientIdentifier: WKSTN-0001
-Catalogs:
-  - Production
-```
-
-Verify what the client actually resolved:
-
-```powershell
-managedsoftwareupdate --show-config
-```
-
-Do a full detection pass without installing anything. This is the command to
-reach for first, always:
-
-```powershell
-managedsoftwareupdate --checkonly -vv
-```
-
-Then run for real, from an elevated prompt. The installer also registers a
-scheduled task that does this hourly:
-
-```powershell
-managedsoftwareupdate --auto -vv
-```
-
-On the repository side, import an installer, edit the generated pkgsinfo, and
-regenerate the catalogs:
-
-```powershell
-cimiimport "C:\Downloads\MyApp-1.2.3.msi" --arch x64
-```
-
-```powershell
-makecatalogs --repo_path "\\fileserver\share\CimianRepo"
-```
-
-## Documentation
-
-### Start here
-
-| Page | What it covers |
+| Page | |
 |---|---|
-| [Coming From Munki](Coming-From-Munki) | Concept, command, path and key mapping, plus the gap ledger in both directions |
-| [Installation](Installation) | Supported Windows versions, install methods, what the installer registers, verification, uninstall |
-| [Client Configuration](Client-Configuration) | Every setting the client reads, from the config file and from MDM policy, and the on-disk layout |
-| [CLI Reference](CLI-Reference) | Every command, flag and exit code across all eleven executables |
-| [Architecture](Architecture) | The components, the order things run in, and where state lives |
-| [Project Structure](Project-Structure) | The source tree and component map |
+| [Overview](Overview) | What Cimian is and how the pieces fit together |
+| [Getting Started](Getting-Started) | From nothing to one machine installing one package |
+| [Demonstration Setup](Demonstration-Setup) | Stand up a throwaway repo and client to try it |
+| [Cimian for Munki Admins](Cimian-for-Munki-Admins) | Concept and tool mapping, and where the two differ |
+| [Glossary](Glossary) | Every term the rest of the wiki uses |
+| [Frequently Asked Questions](Frequently-Asked-Questions) | Short answers, honestly given |
 
-### The repository
+## Installing and updating Cimian
 
-| Page | What it covers |
+| Page | |
 |---|---|
-| [Repository Layout](Repository-Layout) | Which directories are source of truth and which are generated |
-| [Pkgsinfo Reference](Pkgsinfo-Reference) | Every supported pkgsinfo key, with types, defaults and examples |
-| [Manifests](Manifests) | Manifest structure, the sections, includes, conditionals, and how a client picks its manifest |
-| [Catalogs and Promotion](Catalogs-And-Promotion) | Catalog generation and moving a package between deployment stages |
-| [RepoClean](RepoClean) | Pruning old versions and finding orphaned payloads |
+| [Installing Cimian](Installing-Cimian) | Artifacts, what the MSI does, silent install, fleet deployment |
+| [Removing Cimian](Removing-Cimian) | Uninstalling cleanly, and what is left behind |
+| [Deploying Cimian With Intune](Deploying-Cimian-With-Intune) | Win32 app packaging and detection |
+| [Bootstrapping With Cimian](Bootstrapping-With-Cimian) | Zero-touch first-boot provisioning |
+| [Updating Cimian](Updating-Cimian) | How the client updates itself |
 
-### Authoring packages
+## Command-line tools
 
-| Page | What it covers |
+[Command-Line Tools](Command-Line-Tools) is the index. One page per binary:
+
+| Client | Repository |
 |---|---|
-| [Installation Checks](Installation-Checks) | The detection chain: how Cimian decides an item is installed |
-| [Uninstall Methods](Uninstall-Methods) | The full matrix of removal methods |
-| [Uninstallable Key](Uninstallable-Key) | Explicit versus derived removability |
-| [Conditional Items](Conditional-Items) | Predicate syntax, operators, and the available system facts |
-| [Importing EXE Bundle Installers](Importing-EXE-Bundle-Installers) | WiX Burn, InstallShield and NSIS wrappers, and the loop they cause |
-| [PowerShell Execution Policy](PowerShell-Execution-Policy) | How pkgsinfo scripts are invoked |
-| [Chocolatey Shim Prevention](Chocolatey-Shim-Prevention) | Stopping Chocolatey from creating shim executables |
-| [Managed Profiles and Apps](Managed-Profiles-And-Apps) | Reporting on state that MDM, not Cimian, enforces |
+| [managedsoftwareupdate](managedsoftwareupdate) | [cimiimport](cimiimport) |
+| [cimitrigger](cimitrigger) | [cimipkg](cimipkg) |
+| [cimiwatcher](cimiwatcher) | [makepkginfo](makepkginfo) |
+| [cimistatus](cimistatus) | [makecatalogs](makecatalogs) |
+| | [manifestutil](manifestutil) |
+| | [repoclean](repoclean) |
 
-### The client at run time
+## Managed Software Center
 
-| Page | What it covers |
+| Page | |
 |---|---|
-| [Bootstrap Mode](Bootstrap-Mode) | Zero-touch provisioning and the flag-file trigger |
-| [CimianWatcher Service](CimianWatcher-Service) | The watcher service, its two trigger modes, deployment and diagnosis |
-| [Self-Update](Self-Update) | How the agent updates itself, and the operator commands |
-| [Install Loop Prevention](Install-Loop-Prevention) | Loop suppression, backoff, and how to clear it |
+| [Managed Software Center](Managed-Software-Center) | The end-user self-service application |
+| [Optional Installs And Self Service](Optional-Installs-And-Self-Service) | Letting users choose their own software |
+| [Featured Items](Featured-Items) | Promoting items in the interface |
+| [Product Icons And Screenshots](Product-Icons-And-Screenshots) | Making items look right |
 
-### Diagnostics
+## Client configuration
 
-| Page | What it covers |
+| Page | |
 |---|---|
-| [Troubleshooting](Troubleshooting) | Symptom, cause, fix — start here when something is wrong |
-| [Logging](Logging) | The structured per-session log format |
-| [Error Reporting](Error-Reporting) | What is surfaced, where, and what each reason code means |
-| [Item Source Traceability](Item-Source-Traceability) | Which manifest or condition produced each item |
-| [CimiTrigger Troubleshooting](CimiTrigger-Troubleshooting) | When a trigger does not start a run |
-| [Privilege Elevation](Privilege-Elevation) | UAC and service account problems |
+| [Client Configuration](Client-Configuration) | Every preference key, and the policy override |
+| [How Cimian Runs](How-Cimian-Runs) | Scheduled tasks, the watcher, run modes, running now |
+| [Client Identifier Resolution](Client-Identifier-Resolution) | How a client finds its own manifest |
+| [Configuring Clients With Intune](Configuring-Clients-With-Intune) | What an MDM can and cannot deliver |
 
-### Integrations and interfaces
+## The repository
 
-| Page | What it covers |
+| Page | |
 |---|---|
-| [CSP OMA-URI Configuration](CSP-OMA-URI-Configuration) | Delivering client configuration from Intune |
-| [ReportMate Status Specification](ReportMate-Status-Specification) | The contract for the inventory integration |
-| [CimianStatus UI](CimianStatus-UI) | The status window |
+| [The Cimian Repository](The-Cimian-Repository) | Layout, serving it, creating one |
+| [Using Catalogs](Using-Catalogs) | What catalogs are and how clients search them |
+| [Promoting Between Catalogs](Promoting-Between-Catalogs) | Testing to production, safely |
+| [Securing The Repository](Securing-The-Repository) | Authentication, TLS and client certificates |
+| [Cimian With Git](Cimian-With-Git) | Keeping the repository in version control |
 
-### Contributing
+## Manifests
 
-| Page | What it covers |
+| Page | |
 |---|---|
-| [Development](Development) | Building, testing, and how a release is cut |
-| [FAQ](FAQ) | Questions a Windows admin coming from Munki tends to ask |
+| [Manifests](Manifests) | The key reference and a recommended layout |
+| [Conditional Items](Conditional-Items) | Targeting a subset of machines |
+| [Conditional Facts Reference](Conditional-Facts-Reference) | Every fact a condition can test |
 
-## Reporting problems
+## pkgsinfo
 
-Issues and corrections belong on the
-[repository issue tracker](https://github.com/windowsadmins/cimian/issues).
+| Page | |
+|---|---|
+| [Introduction To pkgsinfo Files](Introduction-To-pkgsinfo-Files) | What a pkgsinfo is |
+| [Supported pkgsinfo Keys](Supported-pkgsinfo-Keys) | The complete key reference |
+| [Installer Types](Installer-Types) | MSI, MSIX, EXE, PowerShell, nupkg, copy, nopkg |
+| [How Cimian Decides What Needs To Be Installed](How-Cimian-Decides-What-Needs-To-Be-Installed) | The detection cascade |
+| [Installs Arrays](Installs-Arrays) | Declaring what "installed" means |
+| [Version Comparisons](Version-Comparisons) | How version strings are ordered |
+| [Scripts In pkgsinfo](Scripts-In-pkgsinfo) | Every script hook and its exit-code contract |
+| [Uninstalling Software](Uninstalling-Software) | Making an item removable, and removing it |
+| [Blocking Applications](Blocking-Applications) | Deferring an install while an application is open |
+| [Dependencies And Update Chains](Dependencies-And-Update-Chains) | `requires` and `update_for` |
+| [Importing EXE Bundle Installers](Importing-EXE-Bundle-Installers) | Awkward bundles that register oddly |
+
+## Common operations
+
+| Page | |
+|---|---|
+| [Installing Software](Installing-Software) | The end-to-end walkthrough |
+| [Promoting Between Catalogs](Promoting-Between-Catalogs) | Moving an item through your rings |
+| [On Demand Items](On-Demand-Items) | Run-now items that never stay installed |
+
+## Advanced
+
+| Page | |
+|---|---|
+| [Preflight And Postflight Scripts](Preflight-And-Postflight-Scripts) | Client-side hooks around a run |
+| [Install Loop Prevention](Install-Loop-Prevention) | LoopGuard, and diagnosing a looping package |
+| [Force Installs And Deadlines](Force-Installs-And-Deadlines) | `force_install_after_date` |
+| [The Download Cache](The-Download-Cache) | Reuse, retention, and keeping it from filling the disk |
+| [Managed Profiles And Managed Apps](Managed-Profiles-And-Managed-Apps) | What these keys do and do not do |
+
+## Operations and troubleshooting
+
+| Page | |
+|---|---|
+| [Troubleshooting](Troubleshooting) | Symptom-first diagnosis |
+| [Logging](Logging) | What the client writes, and where |
+| [Item Status Reference](Item-Status-Reference) | Every status an item can carry |
+| [Reporting Data Contract](Reporting-Data-Contract) | The machine-readable output |
+
+## Developing Cimian
+
+| Page | |
+|---|---|
+| [Architecture](Architecture) | How the source is organised |
+| [Building Cimian](Building-Cimian) | Building and testing from source |
+| [Release Process](Release-Process) | Tagging, CI, and what CI does not do |
+| [Contributing](Contributing) | Issues, branches, pull requests |

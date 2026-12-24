@@ -1,405 +1,372 @@
-# Cimian Logging System - Complete Guide
+# Logging
 
-## Overview
+Every run of `managedsoftwareupdate` writes a self-contained session directory plus a
+small set of machine-readable reports. This page describes exactly what the client
+writes to disk, what goes into each file, how verbosity changes the output, and how
+long any of it survives. Read it when you need to find out what a particular run did,
+or when you are collecting evidence for a bug report.
 
-Cimian's enhanced logging system provides structured, timestamped logging designed for modern monitoring and analysis tools. Inspired by both MunkiReport's data collection patterns and Munki's logging practices, this system is optimized for osquery integration and ReportMate compatibility.
+For the schemas of the JSON reports, see [Reporting-Data-Contract](Reporting-Data-Contract).
 
-## Architecture & Directory Structure
+## Where everything lives
+
+The client writes under `%ProgramData%\ManagedInstalls`. The two directories that
+matter for logging are `logs` and `reports`:
 
 ```
-C:\ProgramData\ManagedInstalls\logs\
-├── 2025-07-12/                  # Day directory (YYYY-MM-DD)
-│   ├── 1405/                    # Session directory (HHMM)
-│   │   ├── session.json         # Session metadata
-│   │   ├── events.jsonl         # Streaming event log (JSON Lines)
-│   │   ├── install.log          # Human-readable format
-│   │   └── run.log              # Per-session run log
-│   └── 1200/                    # Earlier session today
-├── 2025-07-11/
-│   └── 1600/                    # Yesterday's session
-
-C:\ProgramData\ManagedInstalls\reports\   # Pre-computed tables for external tools
-├── sessions.json             # Session summary table
-├── events.json               # Event detail table  
-├── items.json                # Per-item status table
-├── packages.json             # Package statistics table
-└── run.log                   # Truncated each session — latest run trace
+%ProgramData%\ManagedInstalls\
+  logs\
+    2026-03-04\
+      1415\
+        install.log
+        events.jsonl
+        session.json
+      1515\
+        install.log
+        events.jsonl
+        session.json
+    2026-03-05\
+      0902\
+        ...
+    installs\
+    packages\
+    selfupdate\
+    cimiwatcher20260305.log
+  reports\
+    run.log
+    sessions.json
+    events.json
+    items.json
+    loop_suppressed.json
+    state.json
 ```
 
-## Key Features
+`logs` holds the dated session tree and nothing else. Anything that is not a session
+goes into a named subdirectory of its own — `installs`, `packages`, `selfupdate` — with
+the watcher's daily `cimiwatcher<yyyyMMdd>.log` files as the single exception.
 
-### Timestamped Directory Structure
-- **Format**: `logs/YYYY-MM-DD/HHMM/` — day-nested directories with per-session minute subdirectories (no seconds)
-- **Collision handling**: Same-minute collisions append `_2`..`_9` suffix to the time directory
-- **Session ID**: `YYYY-MM-DD-HHMM` (matches the directory path)
-- **Retention**: Background cleanup runs at session start (see `PerformRetentionCleanup` in `SessionLogger.cs`)
+Paths come from `%ProgramData%`, not from a literal `C:\`. A machine with a relocated
+`%ProgramData%` moves the whole tree with it.
 
-### External Tool Integration
-- **Compatible Tables**: Pre-configured table schemas for external monitoring tools
-- **JSON Format**: All logs stored in queryable JSON format
-- **Event Streaming**: Real-time event logging for monitoring
-- **Aggregated Views**: Pre-computed data tables for efficient querying
+### Session directories
 
-### ReportMate Compatibility
-- **Data Export**: Native ReportMate format export
-- **Session Tracking**: Comprehensive session management
-- **Summary Reports**: Aggregated installation statistics
+A session directory is `logs\YYYY-MM-DD\HHMM\` — one directory per day, one
+subdirectory per run, named for the local start time to the minute. The session ID
+recorded inside the files is `yyyy-MM-dd-HHmm`, matching that path. There are no
+seconds anywhere in either.
 
-### Implementation Status
-- **Core Architecture**: Timestamped directory structure, structured logging system
-- **External Tool Integration**: Table schemas, data export, query examples
-- **ReportMate Compatibility**: Export layer, data transformation, session summaries
-- **Background Cleanup**: Automatic maintenance routines
+Two runs starting in the same minute would collide, so the second one gets `_2`
+appended to the time directory (and to its session ID), up to `_9`.
 
-## Data Structures & Samples
+Older machines may still carry flat `YYYY-MM-DD-HHmmss` directories at the `logs` root
+from a previous layout. Cimian still reads and expires those, but never creates them.
 
-### 1. Sessions Data (`sessions.json`)
+### Directory names are lowercase
+
+`logs`, `reports`, `catalogs`, `icons`, `manifests`, `conditions` and `facts` must be
+exactly lowercase on disk. At the start of every run the client checks the real
+on-disk casing of each and renames it if it differs, so a machine provisioned before
+that convention converges on its own. NTFS treats `Logs` and `logs` as the same
+directory, so nothing breaks in the meantime — but a case-sensitive consumer would
+otherwise see two names for one thing.
+
+`Cache`, `Receipts` and `SelfUpdateBackup` are deliberately not in that set and keep
+their capitalised spellings.
+
+## What a session produces
+
+| File | Location | Behaviour |
+|---|---|---|
+| `install.log` | session directory | Appended. Human-readable, one line per message. |
+| `events.jsonl` | session directory | Appended. One JSON object per line. |
+| `session.json` | session directory | Rewritten at start and again at the end of the run. |
+| `run.log` | `reports\run.log` | Deleted and recreated at the start of every session. |
+
+There is no `run.log` inside the session directory. `reports\run.log` is a fixed path
+for external tooling to tail; it receives the same formatted lines as `install.log`
+and is truncated per session rather than accumulating, so it only ever holds the
+current or most recent run.
+
+Writes are flushed immediately and guarded by a lock. A failure to write a log line
+is swallowed — logging never fails a run.
+
+### install.log and reports\run.log
+
+Both use the same line format: a bracketed local timestamp, the level padded
+to five characters, then the message.
+
+```
+[2026-03-04 14:15:02] INFO  Cimian managedsoftwareupdate starting (run type: auto)
+[2026-03-04 14:15:03] INFO  Client identifier: WORKSTATION-01
+[2026-03-04 14:15:04] INFO  Loaded catalog 'Production' (412 items)
+[2026-03-04 14:15:09] DEBUG Example App: installs[0] file C:\Program Files\Example App\example.exe not found
+[2026-03-04 14:15:09] INFO  Example App 3.2.1 needs install
+[2026-03-04 14:15:31] INFO  Downloaded Example-App-3.2.1.msi (48.2 MB in 21s)
+[2026-03-04 14:16:12] INFO  Installed Example App 3.2.1
+[2026-03-04 14:16:14] WARN  Deferred: Example Utility v2.0.0 (blocking applications running: exampleutil)
+[2026-03-04 14:16:20] INFO  Session complete: 1 install, 0 updates, 0 removals, 1 failure
+[2026-03-04 14:16:20] ERROR Example Suite 7.1: installation failed (MSI_EXIT=1603)
+```
+
+### events.jsonl
+
+One JSON object per line, no indentation, snake_case keys, null fields omitted. This
+is the structured record of what the run decided and did. Two event types are
+emitted: `status_check` (the outcome of a detection pass over one item) and `install`
+(an install, update or removal attempt and its result).
+
+```
+{"event_id":"2026-03-04-1415-638761234098765432","session_id":"2026-03-04-1415","timestamp":"2026-03-04T14:15:09.4821337-08:00","level":"DEBUG","event_type":"status_check","package_name":"Example App","package_version":"3.2.1","action":"","status":"pending","message":"installs[0] file C:\\Program Files\\Example App\\example.exe not found","context":{"needs_action":true},"status_reason":"installs[0] file C:\\Program Files\\Example App\\example.exe not found","status_reason_code":"file_missing","detection_method":"installs_array","target_version":"3.2.1"}
+{"event_id":"2026-03-04-1415-638761234512345678","session_id":"2026-03-04-1415","timestamp":"2026-03-04T14:16:12.1043882-08:00","level":"INFO","event_type":"install","package_name":"Example App","package_version":"3.2.1","action":"install","status":"completed","message":"Successfully installed Example App 3.2.1","status_reason_code":"install_completed","detection_method":"installs_array","target_version":"3.2.1"}
+```
+
+`level` on an `install` event is derived from `status`: `ERROR` when `failed`, `INFO`
+when `completed`, `DEBUG` otherwise. `status_check` events are always `DEBUG`, and
+carry `needs_action` inside `context`.
+
+### session.json
+
+Written once when the session starts, with `status` set to `running`, and rewritten
+at the end with the final status, end time, duration and summary.
 
 ```json
-[
-  {
-    "session_id": "2025-01-12-1430",
-    "start_time": "2025-01-12T14:30:52Z",
-    "end_time": "2025-01-12T14:31:16Z",
-    "run_type": "manual",
-    "status": "completed",
-    "duration_seconds": 24,
-    "total_actions": 3,
+{
+  "session_id": "2026-03-04-1415",
+  "start_time": "2026-03-04T14:15:02.1234567-08:00",
+  "end_time": "2026-03-04T14:16:20.7654321-08:00",
+  "run_type": "auto",
+  "status": "completed",
+  "duration_seconds": 78,
+  "summary": {
+    "total_actions": 2,
     "installs": 1,
     "updates": 0,
     "removals": 0,
     "successes": 1,
     "failures": 1,
+    "packages_handled": ["Example App", "Example Suite"]
+  },
+  "environment": {
     "hostname": "WORKSTATION-01",
     "user": "SYSTEM",
-    "process_id": 4512,
-    "log_version": "2.0"
+    "os_version": "10.0.26100",
+    "architecture": "x64",
+    "process_id": 8124,
+    "log_version": "2.0",
+    "verbosity": 2,
+    "bootstrap": false,
+    "check_only": false,
+    "install_only": false,
+    "auto": true,
+    "show_status": false,
+    "skip_preflight": false,
+    "skip_postflight": false,
+    "manifest_target": "",
+    "local_manifest": "",
+    "client_identifier": "WORKSTATION-01"
   }
-]
-```
-
-**Purpose**: High-level session summaries for dashboard overviews and trending analysis.
-
-### 2. Events Data (`events.json`)
-
-```json
-[
-  {
-    "event_id": "2025-01-12-1430-1736689853000000000",
-    "session_id": "2025-01-12-1430",
-    "timestamp": "2025-01-12T14:30:53Z",
-    "level": "INFO",
-    "event_type": "install",
-    "package": "Firefox",
-    "version": "119.0.1",
-    "action": "install_package",
-    "status": "started",
-    "message": "Package installation started",
-    "duration_ms": 0,
-    "progress": 0,
-    "source_file": "InstallerService.cs",
-    "source_function": "InstallerService.InstallPackageAsync",
-    "source_line": 156
-  }
-]
-```
-
-**Purpose**: Detailed event tracking for troubleshooting and performance analysis.
-
-### 3. Packages Data (`packages.json`)
-
-```json
-[
-  {
-    "package_name": "Firefox",
-    "latest_version": "119.0.1",
-    "last_install_time": "2025-01-12T14:30:58Z",
-    "last_update_time": "2025-01-08T09:15:22Z",
-    "install_count": 3,
-    "update_count": 8,
-    "removal_count": 0,
-    "last_install_status": "success",
-    "total_sessions": 15
-  }
-]
-```
-
-**Purpose**: Aggregated package statistics for inventory management and success rate tracking.
-
-## Session Management
-
-### Session Types
-- **`auto`**: Scheduled automatic runs
-- **`manual`**: User-initiated runs
-- **`bootstrap`**: Zero-touch deployment mode
-- **`ondemand`**: Triggered by external events
-
-### Session Lifecycle
-1. **Start**: Create day/time-nested directory (`logs/YYYY-MM-DD/HHMM/`) and `session.json`
-2. **Logging**: Stream events to `events.jsonl`, human log to `install.log`, run trace to `run.log`
-3. **Progress**: Periodically rewrite `session.json` and `reports/run.log`
-4. **Completion**: Finalize `session.json`, regenerate `reports/sessions.json`, `events.json`, and `items.json` aggregates
-
-## API Usage
-
-### Basic Logging
-```csharp
-using Cimian.Core.Services;
-
-// Initialize logging system (normally wired via DI during host build)
-var sessionLogger = new SessionLogger(config);
-
-// Basic logging with key-value pairs
-sessionLogger.Info("Package installation started",
-    ("package", "Firefox"), ("version", "119.0.1"));
-sessionLogger.Error("Installation failed",
-    ("error_code", 1603), ("package", "Chrome"));
-```
-
-### Structured Logging
-```csharp
-// For external tool compatibility with explicit properties
-var properties = new Dictionary<string, object?>
-{
-    ["package_name"] = "Firefox",
-    ["installer_type"] = "MSI",
-};
-sessionLogger.LogStructured(LogLevel.Information, "Package installation completed", properties);
-```
-
-### Session Management
-```csharp
-// Get current session information
-var logDir = sessionLogger.CurrentLogDirectory;
-var sessionId = sessionLogger.SessionId;
-
-// Update run type during execution
-sessionLogger.SetRunType("manual"); // manual, scheduled, auto
-```
-
-## External Tool Integration
-
-### osquery Integration
-
-#### Table Schemas
-```sql
-CREATE TABLE cimian_sessions (
-    session_id TEXT PRIMARY KEY,
-    start_time BIGINT,
-    end_time BIGINT,
-    run_type TEXT,
-    status TEXT,
-    duration_seconds INTEGER,
-    total_actions INTEGER,
-    installs INTEGER,
-    updates INTEGER,
-    removals INTEGER,
-    successes INTEGER,
-    failures INTEGER,
-    hostname TEXT,
-    user TEXT,
-    process_id INTEGER,
-    log_version TEXT
-);
-
-CREATE TABLE cimian_events (
-    event_id TEXT PRIMARY KEY,
-    session_id TEXT,
-    timestamp BIGINT,
-    level TEXT,
-    event_type TEXT,
-    package TEXT,
-    version TEXT,
-    action TEXT,
-    status TEXT,
-    message TEXT,
-    duration_ms INTEGER,
-    progress INTEGER,
-    source_file TEXT,
-    source_function TEXT,
-    source_line INTEGER
-);
-
-CREATE TABLE cimian_packages (
-    package_name TEXT PRIMARY KEY,
-    latest_version TEXT,
-    last_install_time BIGINT,
-    last_update_time BIGINT,
-    install_count INTEGER,
-    update_count INTEGER,
-    removal_count INTEGER,
-    last_install_status TEXT,
-    total_sessions INTEGER
-);
-```
-
-#### Example Queries
-
-**Recent Installation Activity:**
-```sql
--- Query sessions
-SELECT * FROM file 
-WHERE path = 'C:\ProgramData\ManagedInstalls\reports\sessions.json';
-
--- Query events
-SELECT * FROM file 
-WHERE path = 'C:\ProgramData\ManagedInstalls\reports\events.json';
-
--- Query packages
-SELECT * FROM file 
-WHERE path = 'C:\ProgramData\ManagedInstalls\reports\packages.json';
-```
-
-**Installation Success Rate:**
-```sql
-SELECT 
-    run_type,
-    COUNT(*) as total_sessions,
-    SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) as successful,
-    ROUND(
-        (SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END) * 100.0) / COUNT(*), 2
-    ) as success_rate
-FROM cimian_sessions
-WHERE start_time > strftime('%s', 'now', '-30 days')
-GROUP BY run_type;
-```
-
-**Package Status Overview:**
-```sql
-SELECT 
-    package_name,
-    latest_version,
-    datetime(last_install_time, 'unixepoch') as last_installed,
-    install_count,
-    last_install_status
-FROM cimian_packages
-ORDER BY last_install_time DESC;
-```
-
-### ReportMate Integration
-
-The data is automatically exported in a format compatible with ReportMate's data collection system. The JSON structure maps directly to database tables for efficient storage and querying.
-
-**Export Format:**
-```json
-{
-  "hostname": "DESKTOP-ABC123",
-  "timestamp": "2025-07-12T14:05:30Z",
-  "session_id": "2025-07-12-1405",
-  "event_type": "install",
-  "package_name": "Firefox",
-  "version": "119.0.1",
-  "status": "success",
-  "duration_ms": 15000
 }
 ```
 
-### Custom Tools Integration
+`run_type` is one of `auto`, `manual`, `bootstrap`, `checkonly` or `installonly`. It
+is derived from the flags the run was launched with; a run with none of `--auto`,
+`--bootstrap`, `--checkonly` or `--installonly` is `manual`.
 
-Any tool that can consume JSON data can easily integrate with this structure. The clean separation of concerns makes it easy to:
-- Monitor session health (`sessions.json`)
-- Analyze specific failures (`events.json`)
-- Track package deployment status (`packages.json`)
+### Sessions that never finished
 
-## Data Retention & Performance
+A run that is killed mid-session — the process dies, the machine reboots, a scheduled
+task is torn down — leaves its `session.json` saying `running` forever, and because
+the reports are written at the end of a session, the reports directory keeps
+advertising the last run that did finish.
 
-### Retention Policy
-- **Sessions**: Last 30 days
-- **Events**: Last 7 days (for performance)
-- **Packages**: Continuously updated aggregated view
-- **Individual Logs**: Per retention policy (10 days daily + 24 hours hourly)
+Every new run therefore closes out corpses before it does anything else. It inspects
+the 50 most recent session directories, and for any whose `session.json` still says
+`running` and whose recorded process ID does not belong to a live process started no
+later than that session, it rewrites the file with `status` set to `aborted`, an end
+time taken from the last event, and two extra environment fields:
 
-### Performance Impact
-- **Memory**: ~10MB for structured logger
-- **CPU**: <1% overhead during logging  
-- **Disk**: 2-5MB per session
-- **I/O**: Batched writes every 5 seconds
-
-### Resource Efficiency
-The Windows Service monitor is designed to be lightweight:
-- **CPU Usage**: < 0.1% average
-- **Memory Usage**: < 5MB 
-- **Disk I/O**: Minimal (file existence check every 10 seconds)
-- **Network Usage**: None (local monitoring only)
-
-## Benefits Over Legacy System
-
-### Before (Single File)
-```
-C:\ProgramData\ManagedInstalls\logs\
-└── install.log    # Everything dumped here - grows indefinitely
+```json
+{
+  "aborted_reason": "session ended without reaching EndSession while processing Example App",
+  "aborted_detected_by": "2026-03-05-0902"
+}
 ```
 
-### After (Structured & Organized)
+A session whose process is genuinely still alive is never touched, so a concurrent run
+is not clobbered.
+
+## Log levels and verbosity
+
+Five levels appear in the files: `TRACE`, `DEBUG`, `INFO`, `WARN` and `ERROR`.
+
+Verbosity is a counter set by repeating `-v` on the command line, and it controls the
+**console only**:
+
+| Flag | Verbosity | Shown on the console |
+|---|---|---|
+| *(none)* | 0 | Warnings and errors only |
+| `-v`, `--verbose` | 1 | Adds info and status messages |
+| `-vv` | 2 | Adds per-item detail |
+| `-vvv` | 3 | Adds debug output, including item source lines |
+| `-vvvv` | 4 | Adds trace output |
+
+Warnings and errors always print regardless of verbosity.
+
+The files are not affected. `install.log` and `reports\run.log` receive every message
+at every level on every run, whatever verbosity was requested. Running with `-vvvv`
+does not produce a richer log file; it produces a richer terminal.
+
+When stdout or stderr is redirected there is no terminal to read colours from, so each
+console line is prefixed with the same `[yyyy-MM-dd HH:mm:ss] LEVEL ` stamp the files
+use and the ANSI colouring and box-drawing characters are stripped. A captured
+transcript therefore lines up with `reports\run.log`.
+
+The `LogLevel` key in `Config.yaml` is recorded and printed by `--show-config`, but
+verbosity is what gates output.
+
+## Logs that are not part of a session
+
+| Path | Contents |
+|---|---|
+| `logs\installs\` | Verbose `msiexec` logs for managed installs, named `<Item>_install.N.log`, with the three most recent kept per item (`.1` is the newest). An MSIX install writes `<Item>_msix_install.log`, replaced on each attempt. |
+| `logs\selfupdate\` | Verbose MSI logs from Cimian updating itself, named `selfupdate-yyyyMMdd-HHmmss.log`. |
+| `logs\packages\<Package>\` | Output from package pre/postinstall and uninstall scripts that ran as MSI custom actions, where there is no console to write to. |
+| `logs\cimiwatcher<yyyyMMdd>.log` | The watcher service's own log, one file per day. |
+
+Package script logs are read into the session log as soon as the installer that ran
+them returns, capped at 500 lines per package and phase, and the source file is deleted
+once it has been read. Output that arrives outside a session, such as from an install
+performed outside Cimian or a session that died first, is drained at the start of the
+next run.
+
+The watcher starts a new `cimiwatcher<yyyyMMdd>.log` each day and keeps the seven
+newest. Lines are `yyyy-MM-dd HH:mm:ss.fff [LVL] message`. The service also writes to
+the Application event log under the source `CimianWatcher`.
+
+## Retention
+
+Retention is a single hard-coded 30-day window over the whole logs tree. **It is not
+configurable.** No config key, registry policy or command-line flag changes it.
+
+The sweep runs in the background at the start of every session and covers:
+
+- day directories under `logs` older than 30 days, deleted recursively;
+- legacy flat `YYYY-MM-DD-HHmmss` session directories older than 30 days;
+- loose files at the `logs` root;
+- `logs\selfupdate` and `logs\installs`, file by file;
+- `logs\packages`, per package subdirectory, judged by the newest file it contains.
+
+Before the sweep, artefacts left at the logs root by older versions are relocated into
+their proper subdirectories, because a file that is rewritten in place never looks old
+enough to expire. Files left at the logs root by third-party scripts are not relocated;
+they expire on age like any other loose file.
+
+The whole routine is best-effort: a retention failure never fails a run.
+
+Note that the download cache has its own separate retention, governed by
+`CacheRetentionDays`, and the JSON reports have their own trimming rules — see
+[The-Download-Cache](The-Download-Cache) and
+[Reporting-Data-Contract](Reporting-Data-Contract).
+
+## Finding the log for a particular run
+
+The most recent run is always at `reports\run.log`, and it is complete: the file holds
+every level regardless of how the run was invoked.
+
+```powershell
+Get-Content "$env:ProgramData\ManagedInstalls\reports\run.log" -Tail 100
 ```
-C:\ProgramData\ManagedInstalls\logs\
-├── 2025-07-12/
-│   ├── 1405/             # Session directory (HHMM)
-│   │   ├── session.json      # Session metadata
-│   │   ├── events.jsonl      # Event stream
-│   │   ├── install.log       # Human-readable log
-│   │   └── run.log           # Per-session run trace
-│   └── 1200/             # Earlier session
-C:\ProgramData\ManagedInstalls\reports\   # Pre-computed aggregated views
-├── sessions.json
-├── events.json
-├── items.json
-└── packages.json
+
+To watch a run as it happens:
+
+```powershell
+Get-Content "$env:ProgramData\ManagedInstalls\reports\run.log" -Wait -Tail 20
 ```
 
-### Key Improvements
-1. **Performance**: Pre-computed aggregated views eliminate need to parse hundreds of individual session files
-2. **Separation**: Reports are separate from operational logs, reducing I/O contention
-3. **Simplicity**: Clean filenames without tool-specific prefixes
-4. **Compatibility**: Standard JSON format works with any monitoring tool
-5. **Readability**: Pretty-formatted JSON for human inspection and debugging
+To list the sessions available on the machine, newest first:
 
-## Migration Strategy
-
-### Backward Compatibility
-- **Legacy Path Support**: Old `install.log` path still works
-- **API Compatibility**: All existing logging calls unchanged
-- **Gradual Migration**: Systems can transition gradually
-- **Fallback Mechanisms**: Graceful degradation if new system unavailable
-
-### Automatic Migration Process
-1. **Backup Legacy**: Existing `install.log` backed up automatically
-2. **Parse History**: Extract historical events where possible  
-3. **Convert Format**: Transform to new structured format
-4. **Maintain Compatibility**: Run both systems during transition
-
-## Implementation Status
-
-### Completed Components
-```
-shared/core/Services/
-├── SessionLogger.cs    Per-session structured JSONL event streams
-├── ConsoleLogger.cs    Console output with level filtering
-└── DataExporter.cs     osquery / ReportMate export layer
+```powershell
+Get-ChildItem "$env:ProgramData\ManagedInstalls\logs" -Directory -Filter "20*" |
+  Sort-Object Name -Descending |
+  ForEach-Object { Get-ChildItem $_.FullName -Directory | Sort-Object Name -Descending }
 ```
 
-### Next Steps
-1. **Integration**: Update existing Cimian components to use new logging
-2. **Testing**: Comprehensive testing with signed binaries
-3. **Deployment**: Roll out to production environments
-4. **Monitoring Setup**: Connect to monitoring dashboards
-5. **Documentation**: Update API documentation and examples
+To open the log for a run you know the time of — say the 14:15 run on 4 March 2026:
 
-## Troubleshooting
-
-### Health Monitoring
-```sql
--- Cimian Logging Health Check
-SELECT 'Cimian Logging Health' as check_name,
-       CASE WHEN COUNT(*) > 0 THEN 'OK' ELSE 'CRITICAL' END as status
-FROM cimian_sessions 
-WHERE start_time > strftime('%s', 'now', '-1 hour');
+```powershell
+Get-Content "$env:ProgramData\ManagedInstalls\logs\2026-03-04\1415\install.log"
 ```
 
-### Common Issues
-1. **Missing Log Directories**: Automatically created on first use
-2. **Permission Issues**: Service runs as SYSTEM with appropriate access
-3. **Disk Space**: Automatic cleanup prevents excessive storage usage
-4. **Performance**: Batched logging minimizes I/O impact
+To find every session that touched one item:
 
-This unified logging system provides comprehensive monitoring capabilities while maintaining backward compatibility and supporting modern external tool integration.
+```powershell
+Select-String -Path "$env:ProgramData\ManagedInstalls\logs\*\*\install.log" -Pattern "Example App"
+```
+
+To read what a run decided about one item, without the surrounding noise:
+
+```powershell
+Get-Content "$env:ProgramData\ManagedInstalls\logs\2026-03-04\1415\events.jsonl" |
+  ConvertFrom-Json |
+  Where-Object package_name -eq "Example App" |
+  Select-Object timestamp, event_type, status, status_reason_code, message
+```
+
+To find runs that did not complete:
+
+```powershell
+Get-ChildItem "$env:ProgramData\ManagedInstalls\logs" -Recurse -Filter session.json |
+  ForEach-Object { Get-Content $_.FullName | ConvertFrom-Json } |
+  Where-Object status -ne "completed" |
+  Select-Object session_id, run_type, status
+```
+
+## What to collect when reporting a problem
+
+Collect the whole session directory for the affected run, plus the reports directory
+and the client version. That is enough to reconstruct what the run saw, what it
+decided, and why.
+
+Cimian's version:
+
+```powershell
+& "$env:ProgramFiles\Cimian\managedsoftwareupdate.exe" --version
+```
+
+The effective configuration, which shows the repo URL, client identifier, catalogs and
+cache state actually in use:
+
+```powershell
+& "$env:ProgramFiles\Cimian\managedsoftwareupdate.exe" --show-config
+```
+
+A zip of the evidence:
+
+```powershell
+Compress-Archive -Path "$env:ProgramData\ManagedInstalls\logs","$env:ProgramData\ManagedInstalls\reports" -DestinationPath "$env:TEMP\cimian-logs.zip"
+```
+
+For an installer failure, add the matching installer log from `logs\installs\`; for a
+Cimian update that did not take, add `logs\selfupdate\`; for a machine where no run is
+happening at all, add the newest `logs\cimiwatcher<yyyyMMdd>.log`.
+
+If you can reproduce the problem, a fresh check-only run at high verbosity gives the
+cleanest transcript, and writes a session directory of its own without changing
+anything on the machine:
+
+```powershell
+& "$env:ProgramFiles\Cimian\managedsoftwareupdate.exe" --checkonly -vvv
+```
+
+Before attaching anything to a public report, remember that logs carry the machine
+name, the signed-in user, your repository URL, and the full list of software the
+machine is managing.
+
+## See also
+
+- [Reporting-Data-Contract](Reporting-Data-Contract)
+- [Item-Status-Reference](Item-Status-Reference)
+- [Troubleshooting](Troubleshooting)
+- [Client-Configuration](Client-Configuration)
+- [Install-Loop-Prevention](Install-Loop-Prevention)
+- [managedsoftwareupdate](managedsoftwareupdate)

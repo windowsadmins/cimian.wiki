@@ -1,486 +1,548 @@
 # Troubleshooting
 
-Start here. This page is the index of failure modes: symptom, cause, fix, and a
-pointer to the page that covers the subject properly. Several problems have
-dedicated pages because they are deep enough to deserve one — this page will send
-you there rather than paraphrase them.
+This page is organised by symptom. Each section says what to check, in order, and what
+each finding usually means. It assumes you can get an administrative shell on the
+affected machine and read `%ProgramData%\ManagedInstalls`.
 
-## First moves
+Two pages underpin everything here: [Logging](Logging) for where the evidence lives,
+and [Item-Status-Reference](Item-Status-Reference) for what a status actually means.
 
-Three commands answer most "why is it doing that" questions, and none of them
-change anything. The first two work unelevated.
+## Before anything else
 
-Print the configuration the client actually resolved, after policy, file and
-preflight have all had their say:
+Three commands answer most of "is this machine even managed":
 
 ```powershell
-managedsoftwareupdate --show-config
-```
-
-Verify the installation is intact:
-
-```powershell
-managedsoftwareupdate --self-check
-```
-
-Run the full detection pass without installing anything, at high verbosity, from
-an elevated prompt:
-
-```powershell
-managedsoftwareupdate --checkonly -vv
-```
-
-`--checkonly -vv` prints the manifest resolution chain, the manifest tree, the
-catalogs loaded, and a per-item status with its reason and reason code. If a
-package is behaving oddly, this output is where the answer is, and it is the
-right thing to attach to a bug report.
-
-Narrow it to one item when the run is long:
-
-```powershell
-managedsoftwareupdate --checkonly -vv --item MyApp
-```
-
-## Logs and verbosity
-
-| Verbosity | Effect |
-|---|---|
-| none | Warnings and errors |
-| `-v` or `-vv` | Log level `INFO`; phase banners, per-item detail |
-| `-vvv` or more | Log level `DEBUG`, plus stack traces on exceptions |
-
-`-v` is counted, not parsed, so `-v -v -v` and `-vvv` are the same thing.
-
-| What | Where |
-|---|---|
-| Session logs | `C:\ProgramData\ManagedInstalls\logs\YYYY-MM-DD\HHMM\` |
-| Structured reports | `C:\ProgramData\ManagedInstalls\reports\` |
-| Installer logs (`msiexec`, MSIX) | `C:\ProgramData\ManagedInstalls\logs\installs\` |
-| Per-package script output | `C:\ProgramData\ManagedInstalls\logs\packages\<package>\` |
-| Self-update installer logs | `C:\ProgramData\ManagedInstalls\logs\selfupdate\` |
-| Watcher service log | `C:\ProgramData\ManagedInstalls\logs\cimiwatcher.log` |
-| Last session's item state | `C:\ProgramData\ManagedInstalls\InstallInfo.yaml` |
-
-A run started by the scheduled task or the watcher leaves exactly the same logs
-as one you started by hand. If a scheduled run misbehaves and a manual run does
-not, the difference is almost always the active-user filter (see below), not the
-logging.
-
-[Logging](Logging) documents the session format and the report schemas.
-[Error Reporting](Error-Reporting) documents what each status and reason code
-means.
-
-## Reason codes
-
-Every item's status carries a machine-readable reason code. Seeing the code is
-usually faster than reading the prose. The ones that most often surprise people:
-
-| Reason code | Meaning |
-|---|---|
-| `loop_suppressed` | LoopGuard has stopped retrying this item. |
-| `blocking_apps` | A process named in `blocking_applications` is running. |
-| `pending_reboot` | The machine is waiting on a restart; installs are held. |
-| `deferred_user_active` | Someone is logged in and the item is not safe to install silently. |
-| `deferred_install_window` | Outside the item's `install_window`. |
-| `architecture_mismatch` | The item is x64-only on an ARM64 machine, or the reverse. |
-| `os_version_too_old` / `os_version_too_new` | The item's OS bounds exclude this machine. |
-| `agent_version_too_old` | The item requires a newer Cimian than is installed. |
-| `download_failed` | The payload could not be fetched or did not verify. |
-| `hash_mismatch` | An `installs` entry with an `md5checksum` does not match on disk. |
-| `no_checks` | The item declares nothing to check against — see below. |
-| `check_failed` | The detection logic itself errored. |
-
-The full list is on [Error Reporting](Error-Reporting).
-
----
-
-## Install loops
-
-**Symptom.** The same package installs successfully every hour, forever. Reports
-show dozens of successful installs of one item.
-
-**Cause.** Detection never converges: the item reports "needs install", the
-install succeeds, and the next run's detection still says "needs install". The
-usual culprits are an `installs` array pointing at a file whose version does not
-match the pkgsinfo version, a bundle installer that stamps a different version
-than its wrapper advertises, a pinned MSI `ProductCode` that the vendor rotates
-on every build, or an `installs` entry pointing at something the installer never
-actually creates (a shortcut, a file written only by a postinstall script that did
-not run).
-
-**Fix.** Cimian will suppress the loop on its own after 6-24 hours, which stops
-the bleeding but does not fix the package. Diagnose with `--loop-status`, fix the
-pkgsinfo, then clear the suppression so the corrected item is retried:
-
-```powershell
-managedsoftwareupdate --loop-status
+& "$env:ProgramFiles\Cimian\managedsoftwareupdate.exe" --version
 ```
 
 ```powershell
-managedsoftwareupdate --clear-loop MyApp
-```
-
-[Install Loop Prevention](Install-Loop-Prevention) covers the backoff thresholds,
-the state file and the auto-clear behaviour.
-[Importing EXE Bundle Installers](Importing-EXE-Bundle-Installers) covers the
-specific loop that WiX Burn, InstallShield and NSIS wrappers cause, and how to
-write a pkgsinfo that avoids it.
-
-## Detection that never converges but is not yet suppressed
-
-**Symptom.** An item shows `version_outdated` or `hash_mismatch` on every run,
-with the same two versions in the message each time.
-
-**Cause.** The version in the catalog and the version the detection method reads
-are different strings for the same build. This is normal for installers whose
-`FileVersion` is not the marketing version, and for packages whose payload is
-rebuilt with a new hash but the same version.
-
-**Fix.** Look at the reason text — it names both values. Then choose a detection
-method that can actually match: prefer an MSI `ProductCode` or `upgrade_code`
-check over a file-version check, and prefer a version comparison over a hash
-comparison for anything rebuilt regularly. [Installation Checks](Installation-Checks)
-documents the priority chain and what each method compares.
-
-## An item is never offered at all
-
-**Symptom.** The package is in a catalog and named in the manifest, but
-`--checkonly` does not list it.
-
-**Cause and fix,** in the order worth checking:
-
-| Check | How |
-|---|---|
-| Is the catalog actually in the resolved manifest? | `--checkonly -vv` prints the manifest tree and the catalogs loaded. |
-| Is the item in the catalog you think it is? | Fetch `<SoftwareRepoURL>/catalogs/<name>.yaml` and search for it. If it is missing, `makecatalogs` was not run after the pkgsinfo landed. |
-| Does a condition exclude it? | Conditional items are evaluated silently when false. See [Conditional Items](Conditional-Items). |
-| Architecture? | An x64-only item is skipped on ARM64 before anything else is considered. |
-| OS version bounds? | `os_version_too_old` / `os_version_too_new`. |
-| Agent version bound? | `agent_version_too_old` — the item requires a newer client. |
-
-## "No checks" — the item that is always installed or never installed
-
-**Symptom.** An item reports `no_checks`.
-
-**Cause.** The pkgsinfo declares no `installs` array, no `installcheck_script`,
-and nothing else the detection chain can use, so Cimian falls back to its
-recorded install state and has no way to notice drift.
-
-**Fix.** Give the item something to check. An `installs` array is the cheapest
-option; an `installcheck_script` is the most flexible. See
-[Pkgsinfo Reference](Pkgsinfo-Reference) and
-[Installation Checks](Installation-Checks).
-
----
-
-## Manifest not found
-
-**Symptom.** The log shows a 404 on the expected manifest, and the client either
-falls through to `site_default` or ends up with nothing.
-
-**Cause.** The client's identity does not match a manifest file name. The client
-tries, in order: the client certificate common name, `ClientIdentifier`, the
-machine name, the serial number, then `Orphaned`, then `site_default`.
-
-**Fix.** Read the chain in `-vv` output — every candidate it tried is logged, with
-the ones it warns about (a configured identifier that 404s) distinguished from
-the ones it does not (opportunistic probes). Then either create the manifest or
-set `ClientIdentifier` correctly. See [Manifests](Manifests) and
-[Client Configuration](Client-Configuration).
-
-**The variant that matters more.** If the log says resolution *aborted* rather
-than falling through, that is deliberate: only a 404 advances the chain. An
-authentication failure, a 5xx or a network error stops resolution outright, so a
-broken web server cannot silently reassign every machine in the fleet to the
-catch-all manifest. Fix the server, not the manifest.
-
-## Catalog not found, or stale
-
-**Symptom.** A 404 on `catalogs/<name>.yaml`, or the catalog is fetched but does
-not contain a package you know you imported.
-
-**Cause.** Catalogs are generated, not authored. A pkgsinfo file that has not been
-through `makecatalogs` does not exist as far as any client is concerned. If the
-repository is mirrored to more than one origin, a partial sync produces the same
-symptom.
-
-**Fix.** Regenerate and re-sync:
-
-```powershell
-makecatalogs --repo_path "\\fileserver\share\CimianRepo"
-```
-
-Sync payloads before catalogs, always — a catalog that advertises a payload the
-origin does not have yet turns into a fleet-wide download failure. See
-[Catalogs and Promotion](Catalogs-And-Promotion) and
-[Repository Layout](Repository-Layout).
-
-## Repository requires authentication
-
-**Symptom.** Every fetch fails with 401 or 403; manifest resolution aborts.
-
-**Cause.** Credentials are missing or are being applied in a different form than
-the server expects. The client tries, in priority order: DPAPI-encrypted
-credentials in the registry, then a bearer token, then HTTP basic auth.
-
-**Fix.** Confirm with `--show-config` which of the three is configured. Note that
-a repository fronted by a CDN or reverse proxy may accept a bare request at one
-URL and require a header at another; test with the exact URL from the log, not the
-repository root. See [Client Configuration](Client-Configuration).
-
----
-
-## Downloads fail or restart from zero
-
-**Symptom.** Large packages never finish, or the log shows the same download
-starting repeatedly.
-
-**Cause.** The origin does not advertise `Accept-Ranges: bytes`, so a stalled
-transfer cannot resume; or a proxy is terminating long-lived connections. Cimian
-treats a stall of more than two minutes as a failure and retries with resume —
-without range support, "with resume" means "from the beginning".
-
-**Fix.** Enable range requests on the origin. Check the `HEAD` result in the log:
-it records the size and whether resume is supported before the transfer starts.
-
-## Hash mismatch on a cached payload
-
-**Symptom.** "Cached file hash mismatch, re-downloading", every run.
-
-**Cause.** The payload on the origin was replaced without the pkgsinfo hash being
-updated, or the reverse.
-
-**Fix.** Re-import, or correct the hash in the pkgsinfo and regenerate the
-catalogs. Do not just clear the cache — the mismatch will come straight back.
-
-## The cache is enormous
-
-**Symptom.** `C:\ProgramData\ManagedInstalls\Cache` is tens of gigabytes; disks
-start reporting low free space; items begin failing with `disk_space`.
-
-**Cause.** Superseded payloads accumulate. Every version of every large package
-the machine has ever been offered can still be sitting there.
-
-**Fix.** Inspect, validate and clean:
-
-```powershell
-managedsoftwareupdate --cache-status
+& "$env:ProgramFiles\Cimian\managedsoftwareupdate.exe" --show-config
 ```
 
 ```powershell
-managedsoftwareupdate --validate-cache
+Get-Content "$env:ProgramData\ManagedInstalls\reports\run.log" -Tail 60
 ```
+
+`--show-config` prints the repository URL, client identifier, catalog list, cache
+location and cache state actually in effect — including any values applied by policy,
+which override the configuration file. If those are wrong, stop here and fix them; see
+[Client-Configuration](Client-Configuration).
+
+`reports\run.log` is always the most recent run in full, at every log level, regardless
+of the verbosity that run was launched with.
+
+## No run is happening at all
+
+The machine's newest session directory is hours or days old, or there are none.
+
+**Check the session record.** If the newest session says `aborted`, runs are starting
+and dying; skip to the next section.
 
 ```powershell
-managedsoftwareupdate --clean-cache
+Get-Content "$env:ProgramData\ManagedInstalls\reports\sessions.json" | ConvertFrom-Json |
+  Select-Object -First 5 session_id, run_type, status, end_time
 ```
 
-`--validate-cache` removes corrupt files; `--clean-cache` performs a full cleanup.
-Both are safe to run at any time — anything removed is re-downloaded on demand.
-On the repository side, [RepoClean](RepoClean) prunes the superseded versions that
-were causing the churn in the first place.
-
----
-
-## "Administrative access required"
-
-**Symptom.** The agent exits `1` immediately with that message.
-
-**Cause.** `managedsoftwareupdate` refuses to do any real work unelevated.
-Informational flags (`--show-config`, `--cache-status`, `--self-check`,
-`--loop-status`) work without elevation; everything else does not.
-
-**Fix.** Run from an elevated prompt, or — better, and the reason the service
-exists — write a trigger flag file and let the SYSTEM-context watcher launch the
-run, which needs no UAC interaction at all:
+**Check the scheduled task.** Cimian's hourly run is a scheduled task named
+`Cimian Managed Software Update Hourly`, running as SYSTEM.
 
 ```powershell
-cimitrigger
+Get-ScheduledTask -TaskName "Cimian Managed Software Update Hourly" | Get-ScheduledTaskInfo
 ```
 
-[Privilege Elevation](Privilege-Elevation) covers UAC behaviour across joined,
-Entra-joined and hybrid devices, and the alternatives when direct elevation is
-blocked by policy.
+A `LastTaskResult` that is not 0, or a `LastRunTime` far in the past, points at the
+task rather than at Cimian. A missing task means the client was installed without its
+tasks, or something removed them; reinstalling the client re-registers them. The task
+requires a network connection to start, so a machine that is offline at every trigger
+never runs.
 
-## A run does not start when the trigger file is written
-
-**Symptom.** The flag file is there; nothing happens.
-
-**Cause.** The `CimianWatcher` service is not running, cannot read the directory,
-or the file is not at the exact expected path.
-
-**Fix.** Confirm the service and the path:
+**Check the watcher service.** `CimianWatcher` runs as SYSTEM, polls for trigger flag
+files every ten seconds, and applies staged client updates.
 
 ```powershell
 Get-Service CimianWatcher
 ```
 
-The service polls every 10 seconds, so allow at least that long.
-[CimiTrigger Troubleshooting](CimiTrigger-Troubleshooting) is the full diagnostic
-sequence; [CimianWatcher Service](CimianWatcher-Service) covers the service itself,
-including the case where the MSI installed but the service was never registered.
+```powershell
+Get-ChildItem "$env:ProgramData\ManagedInstalls\logs\cimiwatcher*.log" | Sort-Object LastWriteTime | Select-Object -Last 1 | Get-Content -Tail 40
+```
 
-## Only one instance runs
+A stopped or failed service means on-demand triggers do not work, but it does not by
+itself stop the hourly task.
 
-**Symptom.** A manually started run exits `1` straight away while another run is
-in progress.
+**Check for a stuck instance.** Only one `managedsoftwareupdate` may run at a time; a
+second one exits immediately.
 
-**Cause.** A global mutex (`Global\CimianManagedSoftwareUpdate_v2`) allows exactly
-one agent at a time. This is what stops the hourly task stacking on top of a long
-install.
+```powershell
+Get-Process managedsoftwareupdate -ErrorAction SilentlyContinue
+```
 
-**Fix.** Wait for the running session, or check the current session log directory
-to see what it is doing.
+A process that has been running for hours is stuck on an install or a script. Preflight
+is stopped after 10 minutes and postflight after 15, and each installer has its own
+timeout, so a run that is still going after that is worth investigating. Kill the process, then look at the tail of the session's
+`install.log` to see what it was doing.
 
-## Scripts in a package do not run
+**Run it by hand.** If the scheduled infrastructure looks healthy, prove the client
+works:
 
-**Symptom.** A `preinstall_script`, `postinstall_script` or script-type payload
-appears to do nothing, or fails with an execution policy error.
+```powershell
+& "$env:ProgramFiles\Cimian\managedsoftwareupdate.exe" --checkonly -vv
+```
 
-**Cause.** Machine execution policy, or a script written on the assumption of an
-interactive session.
+This changes nothing on the machine and writes a session of its own.
 
-**Fix.** Cimian invokes PowerShell with an explicit bypass, so machine policy is
-not usually the blocker — [PowerShell Execution Policy](PowerShell-Execution-Policy)
-documents exactly how scripts are invoked and what can still interfere. The other
-half of this problem is context: package scripts run as SYSTEM in session 0.
-Anything that needs a window, a logged-in user's profile, or an interactive
-desktop will not work there, and will often report success while doing nothing.
-Per-package script output is captured under
-`C:\ProgramData\ManagedInstalls\logs\packages\<package>\`; read it before assuming
-the script never ran.
+### Runs start and never finish
 
----
+A session left at `running` by a killed process is closed out by the next run and
+rewritten as `aborted`, with `environment.aborted_reason` naming the item it died on.
+That name is the lead.
 
-## Reboot pending blocks everything
+Common causes: the machine reboots on a schedule in the middle of a long install; the
+scheduled task's four-hour execution limit is reached by a very large download.
 
-**Symptom.** Every item reports `pending_reboot` and nothing installs.
+An aborted run does not write its reports, so the reports directory still describes the
+last run that finished. A machine can look completely healthy in `items.json` and not
+have completed a run in days. Always check `sessions.json` first.
 
-**Cause.** The machine has an outstanding restart. Cimian checks four sources:
-the Windows Update `RebootRequired` key, Component Based Servicing
-`RebootPending`, Session Manager `PendingFileRenameOperations`, and the
-ConfigMgr client's in-progress reboot flag. Any one of them holds installs.
+## A run happens but nothing installs
 
-**Fix.** Restart the machine. If the flag is stale — a `PendingFileRenameOperations`
-entry left by an uninstaller, most commonly — it will persist across the check
-until the reboot actually processes it. This is not a Cimian setting and there is
-no override flag.
+**Check whether the run found any items.**
 
-## Nothing installs while someone is logged in
+```powershell
+& "$env:ProgramFiles\Cimian\managedsoftwareupdate.exe" --checkonly -vvv
+```
 
-**Symptom.** The hourly run finds work, defers all of it, and reports
-`deferred_user_active`. A manual run installs it immediately.
+If the manifest section shows no items, the problem is manifest resolution, not
+installation.
 
-**Cause.** In `--auto` mode with an active user, only items marked unattended
-whose `restart_action` would not reboot or log the user out are eligible.
-Recommend-restart counts as disruptive here, not just require-restart.
+**Check which manifest the client asked for.** The client resolves its primary manifest
+by trying, in order: the client certificate common name (only when configured), the
+`ClientIdentifier` value, the machine name, the machine's BIOS serial number, then
+`Orphaned`, then `site_default`. Only a 404 advances that chain — any other error
+(authentication failure, TLS failure, a proxy returning 502) stops resolution rather
+than falling through to the catch-all. So an authentication problem does not look like
+"manifest not found"; it looks like nothing at all.
 
-**Fix.** This is working as intended. If an item genuinely is safe to install
-under a user, mark it unattended and give it a `restart_action` that does not
-interrupt. If it genuinely is not, leave it — it will install on an idle machine
-or in a maintenance window. `install_window` and `force_install_after_date` are
-the levers for forcing the issue; see [Pkgsinfo Reference](Pkgsinfo-Reference).
+The verbose output names each URL it tries. Compare it against what your repository
+actually serves.
 
-## Blocking applications never close
+**Check the catalogs.** Items come from catalogs, not manifests. A manifest can name an
+item that no loaded catalog offers, and the item is then simply absent.
 
-**Symptom.** An item sits at `blocking_apps` indefinitely.
+```powershell
+Get-ChildItem "$env:ProgramData\ManagedInstalls\catalogs"
+```
 
-**Cause.** A process named in `blocking_applications` is always running — often
-because the name matches a background helper or an updater service rather than
-the application the author meant.
+If a catalog file is missing or stale, the client fell back to a cached copy after a
+download failure — which is deliberate, so that a repository outage does not
+unmanage the fleet, but it does mean you may be looking at yesterday's catalog. A
+catalog that was never regenerated after a pkgsinfo was added will not contain the
+item at all.
 
-**Fix.** Check what is actually matching. Process names are matched against the
-running set; a too-general name (a vendor's tray helper, say) will block forever.
+Note that catalog precedence is highest version wins, not list order. Listing a catalog
+first does not pin an older version.
 
----
+**Check whether everything was deferred.** Items removed from the run by an install
+window, a blocking application, or an active user report as `Pending` with a reason
+code, and the run legitimately does nothing. See
+[Item-Status-Reference](Item-Status-Reference).
 
-## Installer exit codes
+**Check for loop suppression.**
 
-The agent glosses the common `msiexec` codes in its failure summaries:
+```powershell
+& "$env:ProgramFiles\Cimian\managedsoftwareupdate.exe" --loop-status
+```
 
-| Code | Meaning |
+## An item reinstalls every run
+
+This is the most common real fault, and it is almost never the installer. It is the
+item's own detection criteria disagreeing with what the installer puts on disk: Cimian
+checks, concludes the item is missing, installs it, checks again next run, concludes it
+is missing again.
+
+**Find what the check keeps finding.** The loop status output names it directly, and so
+does `reports\loop_suppressed.json` in its `trigger` field.
+
+```powershell
+& "$env:ProgramFiles\Cimian\managedsoftwareupdate.exe" --loop-status
+```
+
+The output distinguishes a cache hit from a cache miss, which separates "this is a
+download problem" from "this is a detection problem". A cache hit with repeated
+installs is always a detection problem.
+
+**Match the trigger to the defect.**
+
+| Trigger reason code | Usually means |
 |---|---|
-| `0` | Success |
-| `1603` | Fatal error during installation, often a leftover or partial prior install |
-| `1618` | Another installation is already in progress |
-| `1619` | Installer package could not be opened |
-| `1620` | Installer package could not be opened (invalid) |
-| `1622` | Error opening installation log file |
-| `1625` | Installation forbidden by system policy |
-| `1638` | Another version of this product is already installed |
-| `1639` | Invalid command line argument |
-| `3010` | Success, but a restart is required |
+| `file_missing` | A path in the `installs` array does not exist after installation. The installer puts the file somewhere else, or the path has a typo, or it is a per-user path being checked from a SYSTEM context |
+| `version_outdated` | The file's own version metadata does not match the catalog version. Common with installers whose executable version differs from the product version |
+| `product_code_missing` | The declared MSI product code is not what the installer registers. A build that regenerates its product code every time can never match a pinned one |
+| `installcheck_needed` | The `installcheck_script` always exits 0. Remember the convention: exit 0 means "install needed" |
+| `hash_mismatch` | The file on disk is not the file the pkgsinfo describes |
 
-`0` and `3010` are both treated as success. A pkgsinfo may declare additional
-codes as successful for installers that use their own convention.
+An `installs` entry that verifies a shortcut file, a per-user path, or anything a
+postinstall script creates outside the installer's own transaction is a permanent loop
+waiting to happen — if the postinstall step is ever skipped, the item can never be
+confirmed.
 
-`1618` is retried with backoff — it usually means Windows Update or another
-installer holds the Windows Installer mutex. Repeated `1618` across many runs
-points at a competing management system, not at the package.
-
-`1603` is the least informative code Windows produces. The useful detail is in the
-verbose installer log under
-`C:\ProgramData\ManagedInstalls\logs\installs\`, which is kept across sessions
-precisely so a failed attempt can be compared against its predecessor.
-
-## The agent's own exit codes
-
-| Code | Meaning |
-|---|---|
-| `0` | Success, or an informational flag completed |
-| `1` | Argument parse failure; another instance running; not administrator; partial install failure; preflight or postflight failure; self-update or cache operation failed; unhandled exception |
-| `2` | `--self-check` only: installation drift — an expected executable is missing. A marker is written to `cimian_selfcheck.json`. |
-| `3` | `--self-check` only: the marker could not be written, or an unexpected exception occurred |
-
----
-
-## The agent will not update itself
-
-**Symptom.** A newer Cimian is in the catalog; the client keeps reporting the old
-version.
-
-**Cause.** The agent cannot overwrite the binary it is running from, so a Cimian
-package is downloaded and *queued*, then applied when the watcher service
-restarts. If the service never restarts, the update never lands.
-
-**Fix.** Check the queue and force the restart:
+**Fix the pkgsinfo, then clear the suppression.** Changing the item's install behaviour
+in the repository clears suppression automatically, because the client fingerprints the
+catalog entry. To clear it by hand:
 
 ```powershell
-managedsoftwareupdate --selfupdate-status
+& "$env:ProgramFiles\Cimian\managedsoftwareupdate.exe" --clear-loop "Example App"
 ```
 
 ```powershell
-managedsoftwareupdate --restart-service
+& "$env:ProgramFiles\Cimian\managedsoftwareupdate.exe" --clear-loop all
 ```
 
-[Self-Update](Self-Update) covers the detection rules, the recovery path, and the
-cases where a package that looks like a Cimian update deliberately is not treated
-as one.
+Items marked `OnDemand` or `recurring` reinstall every run by design and are exempt
+from loop protection. Seeing one repeatedly is not a fault.
 
-## The installation is missing pieces
+See [Install-Loop-Prevention](Install-Loop-Prevention) and
+[Installs-Arrays](Installs-Arrays).
 
-**Symptom.** Some Cimian commands work and others are "not recognized"; the
-watchdog task reports drift.
+## An item reports Installed but is not present
 
-**Cause.** A partial install or a partial uninstall — most often a previous
-version's removal pass running after the new version's files were laid down.
-
-**Fix.**
+**Check what verified it.** Read the item's `detection_method` and
+`status_reason_code`.
 
 ```powershell
-managedsoftwareupdate --self-check
+Get-Content "$env:ProgramData\ManagedInstalls\reports\items.json" | ConvertFrom-Json |
+  Where-Object item_name -eq "Example App" |
+  Select-Object current_status, installed_version, detection_method, status_reason_code, status_reason
 ```
 
-Exit `2` means drift, and `cimian_selfcheck.json` names what is missing. Reinstall
-the MSI. See [Installation](Installation).
+`status_reason_code: no_checks` is the answer most of the time. An item whose installer
+type is `nopkg`, `script` or empty, and which declares no `installs` array, no
+`installcheck_script` and no `check` block, is assumed installed. Nothing was verified.
+The remedy is to give the item something to check.
 
-## Related pages
+`detection_method: managed_installs` means the answer came from Cimian's own receipt of
+having installed it, not from looking at the machine. That receipt survives the
+software being removed by other means.
 
-- [Install Loop Prevention](Install-Loop-Prevention)
-- [Error Reporting](Error-Reporting)
+`detection_method: registry` with a display-name match can attach to the wrong product
+when the name is a prefix of another product's name.
+
+**Check whether the install was actually completed.** A run that was truncated
+mid-install never runs the item's postinstall step, so anything that step was
+responsible for — a shortcut, a licence file, a configuration key — is absent even
+though the installer itself succeeded. Look for an `aborted` session around the time
+the item was last installed.
+
+## A download fails
+
+**Look at the error.** The session log names the URL, the retry attempts and the final
+reason.
+
+| Message | Meaning | What to do |
+|---|---|---|
+| `Hash mismatch: expected X, got Y` | What the repository served is not what the pkgsinfo declares | The payload was replaced without the pkgsinfo being updated, or a proxy returned an error page. Re-import the package |
+| `Incomplete download` | The bytes received did not match the declared content length | A truncating proxy or an interrupted connection |
+| Stalled download | Throughput stayed below the minimum for two minutes | Network. The partial file is kept and the next run resumes from where it stopped |
+| HTTP 401 or 403 | The repository rejected the client | Check the authentication settings printed by `--show-config`, and check them against how the repository is actually secured. See [Securing-The-Repository](Securing-The-Repository) |
+| HTTP 404 | The `installer.location` in the pkgsinfo does not exist on the repository | Compare the built URL in the log against what is served |
+
+Cimian retries a download five times with increasing backoff, resumes partial downloads
+where the server supports ranges, and raises its own timeout for large payloads. A
+package that fails all five attempts has a real problem, not a transient one.
+
+**Check the cache.**
+
+```powershell
+& "$env:ProgramFiles\Cimian\managedsoftwareupdate.exe" --cache-status
+```
+
+```powershell
+& "$env:ProgramFiles\Cimian\managedsoftwareupdate.exe" --validate-cache
+```
+
+A corrupt cached payload is deleted and re-downloaded automatically. To start from
+nothing:
+
+```powershell
+& "$env:ProgramFiles\Cimian\managedsoftwareupdate.exe" --clean-cache
+```
+
+That deletes every cached payload, not just expired ones, and the next run re-downloads
+everything the machine needs. On a machine with large packages, expect a long run.
+
+Note that a full disk shows up as a deferral with reason code `disk_space` rather than
+as a download failure: Cimian wants twice the installer's size free before it will
+proceed.
+
+See [The-Download-Cache](The-Download-Cache).
+
+## An installer fails with a non-zero exit
+
+**Read the exit code.** For an MSI the error text carries `MSI_EXIT=<code>`, extracted
+diagnostics from the verbose log, and the log's path.
+
+```powershell
+Get-ChildItem "$env:ProgramData\ManagedInstalls\logs\installs" | Sort-Object LastWriteTime -Descending | Select-Object -First 5
+```
+
+The three most recent verbose logs are kept per item.
+
+| Code | Meaning | What to do |
+|---|---|---|
+| `0` | Success | — |
+| `3010` | Success, reboot required | Cimian records this as a success and notes the restart |
+| `1641` | Success, installer started a reboot | Cimian records this as a success and notes the restart |
+| `1618` | Another installation is in progress | Cimian retries this automatically, up to three attempts with backoff. Persistent 1618 means something else on the machine holds the installer mutex — Windows Update, a competing management agent |
+| `1603` | Generic MSI failure | Read the verbose log. Frequently a pending reboot, a permissions problem on a target path, or a repair of a package whose source is no longer valid |
+| `1605` / `1614` | Product not installed / already uninstalled | Treated as success on an uninstall |
+| Other | Product-specific | Look it up for that installer |
+
+If an item's installer legitimately returns a non-zero code on success, declare it in
+the item's `success_codes` rather than treating the failure as noise.
+
+**Check for a timeout.** An install that reports "Installation timed out after N
+minutes" was killed, along with its whole process tree. The per-item limit comes from
+`installer_timeout` on the item, falling back to the client-wide default of 900
+seconds. Large installers need their own value.
+
+**Check for blocking applications.** An installer that exits almost immediately with a
+generic failure is often refusing to run while its own application is open. Declare
+those in `blocking_applications` so Cimian defers instead of failing. See
+[Blocking-Applications](Blocking-Applications).
+
+**Check the package's own scripts.** Pre and postinstall scripts packaged into an MSI
+run as custom actions with no console. Their output is written to a sidecar file and
+drained into the *next* session's log, capped at 500 lines per phase. If an install
+fails for no visible reason, the explanation may be in the following run's
+`install.log`, or under `logs\packages\`.
+
+## The client is stuck on an old version
+
+Cimian cannot replace its own running binaries, so an update to the client is staged
+rather than installed inline.
+
+**Check whether an update is staged.**
+
+```powershell
+& "$env:ProgramFiles\Cimian\managedsoftwareupdate.exe" --selfupdate-status
+```
+
+A staged update leaves a marker file at
+`%ProgramData%\ManagedInstalls\.cimian.selfupdate` recording the item, version,
+installer type, staged payload path and the time it was scheduled.
+
+**Check whether the watcher can apply it.** The watcher service applies a staged update
+at service start, immediately after any trigger-driven run finishes, and on its ten
+second poll whenever the machine is idle — meaning no `managedsoftwareupdate` process
+is running, including one the watcher did not launch. A machine where a run is always
+in progress, or where the watcher service is stopped, never reaches the idle window.
+
+```powershell
+Get-Service CimianWatcher
+```
+
+**Read the update's own log.**
+
+```powershell
+Get-ChildItem "$env:ProgramData\ManagedInstalls\logs\selfupdate" | Sort-Object LastWriteTime -Descending | Select-Object -First 3
+```
+
+A verbose MSI log that says the installation completed successfully while the version
+did not change means the installer ran a maintenance pass rather than an upgrade. The
+client guards against this, but a hand-run `msiexec` with repair properties on a
+package whose product code is not already registered reproduces it exactly. Install the
+MSI plainly and let the upgrade remove the previous build.
+
+**Recover from a stuck marker.** The marker is cleared before the installer launches,
+so a crashed installer leaves the machine un-updated with nothing pending, and the next
+run re-detects the package. To clear it by hand:
+
+```powershell
+& "$env:ProgramFiles\Cimian\managedsoftwareupdate.exe" --clear-selfupdate
+```
+
+To restart the watcher without performing an install:
+
+```powershell
+& "$env:ProgramFiles\Cimian\managedsoftwareupdate.exe" --restart-service
+```
+
+Only MSI and `.nupkg` payloads can update the client. Anything else is refused.
+
+See [Updating-Cimian](Updating-Cimian).
+
+## Permission and elevation failures
+
+`managedsoftwareupdate` requires administrative rights. Without them it prints
+`Administrative access required.` and exits 1 before doing any work. Everything below
+is about how it gets those rights.
+
+**Confirm the shell is elevated.**
+
+```powershell
+([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+```
+
+### Prefer the service path over interactive elevation
+
+Cimian's normal execution paths already run as SYSTEM: the hourly scheduled task, the
+watchdog task, and the `CimianWatcher` service. None of them prompts, and none of them
+depends on how the machine is joined. Anything that has to elevate a user's session is
+the fragile path.
+
+Trigger a run through the service rather than launching the client directly:
+
+```powershell
+& "$env:ProgramFiles\Cimian\cimitrigger.exe" headless
+```
+
+```powershell
+& "$env:ProgramFiles\Cimian\cimitrigger.exe" gui
+```
+
+Both first try the service. If the service is unavailable they fall back to direct
+elevation. To skip the service attempt and elevate directly:
+
+```powershell
+& "$env:ProgramFiles\Cimian\cimitrigger.exe" --force headless
+```
+
+`cimitrigger debug` runs its own diagnostics on the trigger path.
+
+### Domain-joined machines behave differently from Entra-joined ones
+
+Interactive elevation depends on the token the signed-in user holds and on the User
+Account Control policy in force. On an Entra-joined device, standard shell elevation
+generally works. On an on-premises domain-joined device, the token type and the domain's
+UAC policy can prevent an interactive elevation that succeeds elsewhere, and the visible
+symptom is not an error dialog: the client starts unelevated, prints
+`Administrative access required.`, and exits 1. Every install then appears to "fail"
+for no reason.
+
+On a hybrid-joined device the behaviour follows how the device was actually joined,
+which is not always what the fleet inventory says.
+
+Diagnose the elevation itself rather than the installs:
+
+```powershell
+whoami /groups | Select-String "S-1-5-32-544"
+```
+
+```powershell
+Get-ItemProperty "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System" | Select-Object EnableLUA, ConsentPromptBehaviorAdmin, FilteredAdministratorToken
+```
+
+Confirm the service really is configured to run as SYSTEM:
+
+```powershell
+Get-CimInstance Win32_Service -Filter "Name='CimianWatcher'" | Select-Object Name, State, StartMode, StartName
+```
+
+`StartName` should be `LocalSystem`.
+
+The durable fix on a domain-joined estate is not a UAC policy change; it is to route
+every trigger through the service or a SYSTEM scheduled task, so that no interactive
+elevation is needed at all.
+
+To reproduce a run as SYSTEM without touching the shipped tasks:
+
+```powershell
+schtasks /Create /TN "CimianDiagnosticRun" /TR "\"C:\Program Files\Cimian\managedsoftwareupdate.exe\" --checkonly -vv" /SC ONCE /ST 23:59 /RU SYSTEM /F
+```
+
+```powershell
+schtasks /Run /TN "CimianDiagnosticRun"
+```
+
+```powershell
+schtasks /Delete /TN "CimianDiagnosticRun" /F
+```
+
+### Permission failures inside an install
+
+An elevated run can still fail on individual items. A registry key owned by an MDM
+policy will reject a write from SYSTEM even where the access control list appears to
+grant full control, and the package's own script may report success regardless. A
+per-user path written from a SYSTEM context lands in the wrong profile. Neither is a
+Cimian elevation problem; both surface as an item that installs happily and never
+verifies.
+
+## Tracing which manifest contributed an item
+
+When an item appears on a machine you did not expect it on — or fails to appear on one
+you did — the question is which manifest declared it, and in which section.
+
+Cimian records, for every item, the manifest it came from and how it was referenced.
+Those records are emitted as debug lines, so they need verbosity 3:
+
+```powershell
+& "$env:ProgramFiles\Cimian\managedsoftwareupdate.exe" --checkonly -vvv
+```
+
+Each item produces one line naming the manifest and the section:
+
+```
+[2026-03-04 14:15:06] DEBUG Setting item source item: Example App sourceManifest: WORKSTATION-01 sourceType: managed_installs
+```
+
+To pull just those lines out of a run:
+
+```powershell
+Select-String -Path "$env:ProgramData\ManagedInstalls\reports\run.log" -Pattern "Setting item source"
+```
+
+The section names you will see are `managed_installs`, `managed_updates`,
+`managed_uninstalls`, `optional_installs` and `default_installs`, plus the conditional
+forms `conditional_managed_installs`, `conditional_managed_updates`,
+`conditional_managed_uninstalls` and `conditional_optional_installs`. A conditional
+form tells you the item came from a `conditional_items` block whose predicate evaluated
+true on this machine, which is usually the answer to "why does this one machine have
+it".
+
+Items that no manifest declared, and which are present only because another item
+requires them, are marked as coming from `dependency` rather than from a manifest.
+They also appear in the log as an explicit line when they are added:
+
+```
+[2026-03-04 14:15:07] INFO  Added dependencies: Example Runtime, Example Codec
+```
+
+The source record is always populated; verbosity only controls whether you see it.
+
+A few interactions worth knowing when the source does not explain the outcome:
+
+- Included manifests are resolved recursively, and a circular include terminates rather
+  than looping. An item can therefore come from a manifest two or three levels below
+  the one assigned to the machine.
+- When the same item is declared more than once, one action wins: `install` beats
+  `uninstall`, which beats `update`, which beats `optional`, which beats `default`,
+  which beats the MDM profile and app actions. Within an equal action the newer version
+  wins. So an item you removed from one manifest may still be installed because another
+  manifest asks for it more strongly.
+- A user's self-service choice can add an item or promote an optional one, but never
+  overrides an admin action. A self-service request for an item the admin has already
+  mandated is logged and ignored.
+
+See [Manifests](Manifests) and [Conditional-Items](Conditional-Items).
+
+## Collecting evidence
+
+If you cannot resolve it on the machine, collect the whole logs and reports tree plus
+the client version, as described in [Logging](Logging). Remember that those files carry
+the machine name, the signed-in user, your repository URL and the full list of software
+the machine manages — review before sharing.
+
+## See also
+
 - [Logging](Logging)
-- [Privilege Elevation](Privilege-Elevation)
-- [CimiTrigger Troubleshooting](CimiTrigger-Troubleshooting)
-- [Installation Checks](Installation-Checks)
-- [Importing EXE Bundle Installers](Importing-EXE-Bundle-Installers)
-- [CLI Reference](CLI-Reference)
+- [Item-Status-Reference](Item-Status-Reference)
+- [Reporting-Data-Contract](Reporting-Data-Contract)
+- [Install-Loop-Prevention](Install-Loop-Prevention)
+- [How-Cimian-Decides-What-Needs-To-Be-Installed](How-Cimian-Decides-What-Needs-To-Be-Installed)
+- [Client-Configuration](Client-Configuration)
+- [How-Cimian-Runs](How-Cimian-Runs)
+- [Manifests](Manifests)
+- [The-Download-Cache](The-Download-Cache)
+- [Updating-Cimian](Updating-Cimian)
+- [cimitrigger](cimitrigger)
+- [cimiwatcher](cimiwatcher)

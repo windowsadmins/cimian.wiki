@@ -1,1 +1,0 @@
-Cimian — managed software deployment for Windows, modelled on [Munki](https://github.com/munki/munki). Apache License 2.0. Source and issues at [windowsadmins/cimian](https://github.com/windowsadmins/cimian).

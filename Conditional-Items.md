@@ -1,466 +1,386 @@
-# Cimian Conditional Items & Custom Facts System
+# Conditional Items
 
-This document describes Cimian's conditional items feature, which provides NSPredicate-style conditional evaluation for dynamic software deployment based on system facts. The condition expression syntax supports complex boolean expressions using `AND`, `OR`, `NOT`, parentheses, and the `ANY` collection operator.
+A conditional item is a block inside a manifest whose item lists apply only when an
+expression about the device evaluates to true. This page covers the syntax, the
+operators, how conditions attach to a manifest, worked examples for the common cases, and
+— in its own section — the limitations you need to know before you write one.
 
-## Overview
+The values a condition can test are listed in
+[Conditional-Facts-Reference](Conditional-Facts-Reference).
 
-Conditional items allow you to define software packages that are only installed, updated, or removed when specific system conditions are met. This enables deployment scenarios such as:
+## Shape in a manifest
 
-- Installing different software based on hostname patterns
-- Architecture-specific deployments (x64, arm64, x86)
-- Role-based software installation (lab machines, workstations, servers)
-- Environment-specific tools (development, testing, production)
-- Time-based deployments
-- Hardware-specific software
-
-## System Facts
-
-Cimian automatically gathers the following system facts for conditional evaluation. The authoritative list and the fact-key mappings are in `shared/core/Models/SystemFacts.cs` (`GetFactValue`).
-
-### Core Facts
-- **hostname**: System hostname
-- **arch**: System architecture (x64, arm64, x86) - *Primary architecture fact*
-- **architecture**: System architecture (x64, arm64, x86) - *Alias of `arch` for backward compatibility*
-- **os_version**: Windows OS version string (e.g., "10.0.22621")
-- **os_vers_major**: Windows OS major version (e.g., 10, 11)
-- **os_vers_minor**: Windows OS minor version
-- **os_build_number**: Windows OS build number (integer)
-- **domain**: Active Directory domain name (if domain-joined)
-- **username**: Current logged-in username
-- **machine_type**: Type of machine ("laptop", "desktop", "virtual", or "server")
-- **machine_model**: Computer model (e.g., "Dell OptiPlex 7070")
-- **model_version**: Friendly model name from `Win32_ComputerSystemProduct.Version` (e.g., "ThinkCentre M75q Gen 2"). May be empty on vendors that don't populate this field.
-- **joined_type**: Domain join status ("domain", "hybrid", "entra", or "workgroup")
-- **catalogs**: Catalog names this machine is assigned to (array of strings — use with the `ANY` operator)
-- **battery_state**: Battery state ("connected", "disconnected", or "unknown")
-- **date**: Current date in `YYYY-MM-DD` format
-
-### Hardware Facts
-- **gpu_names** / **gpu_name**: GPU names from `Win32_VideoController` (array — use with `ANY` / `CONTAINS`)
-- **gpu_driver_version**: Driver version of the primary GPU
-- **gpu_vram_gb**: VRAM of primary GPU in GB
-- **cpu_name**: Cleaned processor name (e.g., "Core i9-13900K")
-- **cpu_manufacturer**: CPU manufacturer (Intel, AMD, Qualcomm, ARM)
-- **cpu_cores**: Physical core count
-- **cpu_logical_cores**: Logical processor count (including hyperthreading)
-- **npu_name**: NPU name if present (e.g., "Qualcomm Hexagon NPU")
-- **npu_available**: Boolean — whether an NPU is detected
-- **ram_total_gb**: Total RAM in GB rounded to common sizes (8, 16, 32, 64, 128)
-- **ram_type**: RAM type (DDR3, DDR4, DDR5, LPDDR4, LPDDR5)
-- **storage_type**: Primary drive type (NVMe, SSD, HDD)
-- **storage_capacity_gb**: Primary drive capacity in GB
-
-### MDM / Enrollment Facts
-- **isenrolled**: Boolean — whether the system is enrolled in MDM (Intune)
-- **isdomainjoined**: Boolean — whether the system is domain-joined
-
-> **Note**: There is no `enrolled_usage`, `enrolled_area`, `device_id`, `build_number`, or `serial_number` fact in the current fact map. Use `os_build_number` for the build number. If you need a per-device custom fact, populate `SystemFacts.CustomFacts`, `EnvironmentVariables`, or `RegistryValues` — `GetFactValue` will look these up by name as a fallback.
-
-### Available Operators
-
-- **==** or **EQUALS**: Exact equality
-- **!=** or **NOT_EQUALS**: Not equal
-- **>** or **GREATER_THAN**: Greater than (string comparison)
-- **<** or **LESS_THAN**: Less than (string comparison)
-- **>=** or **GREATER_THAN_OR_EQUAL**: Greater than or equal
-- **<=** or **LESS_THAN_OR_EQUAL**: Less than or equal
-- **LIKE**: Wildcard pattern matching (simplified)
-- **IN**: Value is in a list of options
-- **CONTAINS**: String contains substring
-- **DOES_NOT_CONTAIN**: String does not contain substring
-- **BEGINSWITH**: String starts with value
-- **ENDSWITH**: String ends with value
-
-### Special Operators
-- **ANY**: Checks if any element in an array fact matches (e.g., `ANY catalogs != "Testing"`). Supported sub-operators for `ANY` are `==`/`EQUALS`, `!=`/`NOT_EQUALS`, and `CONTAINS`.
-- **NOT**: Negates the following condition (e.g., `NOT hostname CONTAINS "Kiosk"`)
-- **OR**: Logical OR for combining sub-expressions
-- **AND**: Logical AND for combining sub-expressions
-- **Parentheses**: Use `(...)` to group sub-expressions explicitly
-
-## Manifest Structure
-
-Add conditional items to your manifest using the `conditional_items` array. Each conditional item has a single `condition` expression (a string) plus any combination of `managed_installs`, `managed_uninstalls`, `managed_updates`, and `optional_installs` arrays:
+`conditional_items` is a list. Each entry has exactly five keys: a `condition` string and
+up to four item lists.
 
 ```yaml
-name: "My Conditional Manifest"
-catalogs:
-  - Testing
-
-# Standard items (always processed)
-managed_installs:
-  - BasePackage
-
-# Conditional items
-conditional_items:
-  - condition: "hostname DOES_NOT_CONTAIN Camera"
-    managed_installs:
-      - LabSoftware
-```
-
-## Condition Format
-
-The `condition` field is always a single string expression evaluated by the predicate engine (`shared/engine/Predicates/PredicateEngine.cs`). Complex boolean logic is expressed by combining sub-expressions with `AND`, `OR`, `NOT`, and parentheses inside that one string.
-
-### Examples
-
-```yaml
-conditional_items:
-  # Simple condition
-  - condition: "hostname DOES_NOT_CONTAIN Camera"
-    managed_installs:
-      - StandardApps
-
-  # OR expression in a single condition string
-  - condition: hostname CONTAINS "Design-" OR hostname CONTAINS "Studio-" OR hostname CONTAINS "Edit-"
-    managed_installs:
-      - CreativeApplications
-
-  # AND expression
-  - condition: os_vers_major >= 11 AND arch == "x64"
-    managed_installs:
-      - ModernApplications
-
-  # Mixed AND/OR with NOT and parentheses
-  - condition: NOT hostname CONTAINS "Kiosk" AND (domain == "CORP" OR domain == "EDU")
-    managed_installs:
-      - EnterpriseApplications
-
-  # ANY operator for an array fact (catalogs)
-  - condition: ANY catalogs != "Testing"
-    managed_installs:
-      - ProductionSoftware
-
-  # Architecture-specific
-  - condition: "arch == x64"
-    managed_installs:
-      - x64OnlyApp
-
-  # MDM enrollment check (boolean fact)
-  - condition: isenrolled == true
-    managed_installs:
-      - MDMOnlyTools
-
-  # Multiple operations under one condition
-  - condition: domain == "CORPORATE" AND arch == "x64"
-    managed_installs:
-      - CorporateX64App
-    managed_uninstalls:
-      - LegacyCorporateApp
-    optional_installs:
-      - OptionalCorporateTools
-```
-
-### Not supported
-
-The following forms appear in some older documentation and Munki examples but are **not** parsed by the current Cimian models (`ManifestFile.ConditionalItem` in `cli/managedsoftwareupdate/Models/UpdateModels.cs`):
-
-- **Nested `conditional_items:` inside a conditional item** — the deployed manifest model has no nested property. Hierarchical conditions must be flattened into combined `AND` expressions on each item. (A separate `Manifest`/`ConditionalItem` model in `shared/core/Models/Manifest.cs` does have a nested field, but it is not the model used to parse deployed manifests.)
-- **Dictionary-form `condition: {key:, operator:, value:}`** — `condition` is a string only.
-- **Plural `conditions:` array with `condition_type: AND|OR`** — use a single expression with `AND` / `OR` operators instead.
-
-If you previously had a nested structure, flatten it:
-
-```yaml
-# Was (NOT supported):
-#   - condition: domain == "CORPORATE"
-#     conditional_items:
-#       - condition: hostname CONTAINS "DEV"
-#         managed_installs: [DevTools]
-
-# Use instead:
-conditional_items:
-  - condition: domain == "CORPORATE" AND hostname CONTAINS "DEV"
-    managed_installs:
-      - DevTools
-```
-
-## Common Use Cases
-
-### 1. Hostname-Pattern Deployment
-
-```yaml
-# Install creative software on design machines using an OR expression
-conditional_items:
-  - condition: hostname CONTAINS "Ind-Design-" OR hostname CONTAINS "C3234-" OR hostname CONTAINS "IndLab-"
-    managed_installs:
-      - AdobeCreativeSuite
-      - SketchSoftware
-      - DesignTools
-
-  # System-requirements expression
-  - condition: os_vers_major >= 11 AND arch == "x64" AND NOT hostname CONTAINS "Legacy"
-    managed_installs:
-      - ModernApplications
-      - NextGenTools
-```
-
-### 2. Architecture-Specific Software
-
-```yaml
-conditional_items:
-  # Modern x64 systems get latest applications
-  - condition: arch == "x64" AND os_vers_major >= 11
-    managed_installs:
-      - ModernApplication64
-      - AdvancedGraphicsTools
-    managed_uninstalls:
-      - LegacyApplication32
-
-  # Native ARM64 builds when the ARM64-Compatible catalog is assigned
-  - condition: arch == "arm64" AND ANY catalogs == "ARM64-Compatible"
-    managed_installs:
-      - NativeARMApplications
-
-  # Fallback for ARM64 machines without the ARM64-Compatible catalog
-  - condition: arch == "arm64" AND NOT (ANY catalogs == "ARM64-Compatible")
-    managed_installs:
-      - EmulatedApplications
-      - CompatibilityLayer
-```
-
-### 3. Domain-Specific Deployment
-
-```yaml
-# Corporate domain gets enterprise software
-conditional_items:
-  - condition: domain == "CORPORATE"
-    managed_installs:
-      - EnterpriseAntivirus
-      - CorporateVPN
-```
-
-### 4. Combined Multi-Condition Logic
-
-Express AND/OR within a single condition string — there is no plural `conditions:` field.
-
-```yaml
-conditional_items:
-  - condition: domain == "ENTERPRISE" AND hostname BEGINSWITH "WS" AND arch == "x64"
-    managed_installs:
-      - EnterpriseWorkstationSuite
-      - SecurityAgent
-```
-
-### 5. Hardware-Aware Deployment
-
-```yaml
-conditional_items:
-  # Workstations with a discrete GPU and 32 GB+ RAM get heavyweight tools
-  - condition: ANY gpu_names CONTAINS "NVIDIA" AND ram_total_gb >= 32
-    managed_installs:
-      - 3DModelingSuite
-      - VideoEditingPro
-
-  # NPU-enabled devices get on-device ML tools
-  - condition: npu_available == true
-    managed_installs:
-      - LocalAIInference
-```
-
-## Best Practices
-
-### 1. Use Specific Conditions
-- Make conditions as specific as possible to avoid unintended deployments
-- Test conditions thoroughly before deploying to production
-- Use combined AND/OR expressions to reduce the number of conditional items
-
-### 2. Expression Complexity Management
-- Break very complex expressions into multiple simpler conditional items
-- Use parentheses to group logical operations explicitly
-- Comment complex conditions for future maintenance
-
-### 3. Naming Conventions
-- Use consistent hostname patterns to enable effective conditional deployment
-- Consider standardized domain and organizational unit structures
-
-### 4. Fallback Strategy
-- Always include unconditional items for critical software
-- Use `optional_installs` for software that might not apply to all systems
-- Provide fallback conditions for systems that don't match primary criteria
-
-### 5. Testing
-- Test conditional manifests on representative systems
-- Use checkonly mode to verify which items would be deployed:
-  ```powershell
-  sudo .\release\arm64\managedsoftwareupdate.exe -v --checkonly
-  ```
-- Test expressions in isolation before combining them
-
-### 6. Logging and Monitoring
-- Monitor logs to ensure conditional items are evaluating correctly
-- Use verbose logging to troubleshoot condition evaluation
-
-## Debugging Conditional Items
-
-### 1. Check System Facts
-You can verify what facts are available by checking the logs when Cimian processes conditional items. Look for "System facts gathered" entries.
-
-### 2. Test Conditions
-Use simple conditions first and build up complexity:
-
-```yaml
-# Start simple
-conditional_items:
-  - condition: "hostname != ''"
-    managed_installs:
-      - TestPackage  # Should install on any system with a hostname
-      
-# Test complex expressions incrementally
-  - condition: hostname CONTAINS "LAB"
-    managed_installs:
-      - TestPackage1
-      
-  - condition: hostname CONTAINS "LAB" OR hostname CONTAINS "DEV"
-    managed_installs:
-      - TestPackage2
-      
-  - condition: (hostname CONTAINS "LAB" OR hostname CONTAINS "DEV") AND arch == "x64"
-    managed_installs:
-      - TestPackage3
-```
-
-### 3. Validate Expression Parsing
-Test expressions by using simple managed_installs items to verify parsing:
-
-```yaml
-conditional_items:
-  # Test parentheses parsing
-  - condition: (domain == "CORP" OR domain == "EDU") AND NOT hostname CONTAINS "Kiosk"
-    managed_installs:
-      - ParenthesesTest
-
-  # Test OR/AND precedence
-  - condition: hostname CONTAINS "A" OR hostname CONTAINS "B" AND arch == "x64"
-    managed_installs:
-      - PrecedenceTest
-
-  # Test special operators
-  - condition: ANY catalogs != "Testing"
-    managed_installs:
-      - AnyOperatorTest
-```
-
-### 4. Log Analysis
-Look for log messages such as:
-- "Conditional item matched: <condition>"
-- "Conditional item did not match: <condition>"
-- "Error evaluating condition: <condition>"
-
-### 5. Common Issues and Solutions
-
-**Issue**: Expressions not evaluating correctly
-**Solution**: Check operator precedence and use parentheses to group operations
-
-**Issue**: Special operators (ANY, NOT) not working
-**Solution**: Ensure proper syntax: `ANY catalogs != "value"` (the keyword comes before the fact name), and `NOT <expression>` (the keyword comes before the sub-expression)
-
-**Issue**: Quoted strings causing problems
-**Solution**: Use consistent quoting: either `"value"` or unquoted `value`, but be consistent
-
-**Issue**: Fact appears empty or returns false unexpectedly
-**Solution**: Confirm the fact key exists in `SystemFacts.GetFactValue`. Unknown keys fall through to `CustomFacts`, `EnvironmentVariables`, and `RegistryValues`; if not present in any of those, the fact is `null`.
-
-## Advanced Features
-
-### Custom Facts
-`SystemFacts.GetFactValue` falls back to three dictionaries when a name isn't a known fact:
-
-1. `CustomFacts` — populated programmatically by extensions/plugins
-2. `EnvironmentVariables` — process environment
-3. `RegistryValues` — registry values gathered during fact collection
-
-You can therefore reference an environment variable or a gathered registry value by name in a `condition` string. Hooks for WMI/PowerShell-driven custom facts are not currently wired into the fact collector.
-
-### Integration with Existing Workflow
-Conditional items work alongside:
-- Standard manifest items (`managed_installs`, `managed_uninstalls`, `managed_updates`, `optional_installs`, `included_manifests`)
-- Catalog entries
-- Dependencies and updates declared in catalog items
-- OnDemand items
-- Self-service manifests
-
-## Migration from Static Manifests
-
-To migrate existing static manifests to use conditional items:
-
-1. **Identify patterns** in your current hostname/role structure
-2. **Group similar systems** by common characteristics
-3. **Create conditions** that match these groups
-4. **Test incrementally** with small groups of systems
-5. **Expand gradually** to cover all deployment scenarios
-
-## Example: Organizational Deployment
-
-```yaml
-name: "Organization-Wide Deployment"
+name: design-lab
 catalogs:
   - Production
-
-# Base software for all systems
 managed_installs:
-  - BaseSecurityAgent
-  - WindowsUpdates
-  - ComplianceTools
-
+  - ExampleBaseAgent
 conditional_items:
-  # Corporate base software
-  - condition: domain == "CORPORATE"
+  - condition: arch == "x64" AND os_build_number >= 22000
     managed_installs:
-      - CorporateVPN
-      - EnterpriseAntivirus
-      - ComplianceAgent
-      - CorporatePortal
-
-  # Executive workstations
-  - condition: domain == "CORPORATE" AND (hostname CONTAINS "EXEC-" OR hostname CONTAINS "C-SUITE-" OR hostname CONTAINS "BOARD-")
-    managed_installs:
-      - ExecutiveSuite
-      - PremiumOffice
-
-  # Development machines on modern x64 systems
-  - condition: domain == "CORPORATE" AND (hostname CONTAINS "DEV-" OR hostname CONTAINS "TEST-") AND arch == "x64" AND os_vers_major >= 11
-    managed_installs:
-      - ModernDevelopmentEnvironment
-      - ContainerTools
-      - CloudSDKs
-
-  # Educational base software
-  - condition: domain == "EDUCATION"
-    managed_installs:
-      - EducationalPortal
-      - StudentManagementTools
-      - SafeBrowsing
-
-  # Modern x64 lab machines
-  - condition: domain == "EDUCATION" AND (hostname CONTAINS "LAB-" OR hostname CONTAINS "COMPUTER-LAB") AND arch == "x64" AND os_vers_major >= 11
-    managed_installs:
-      - ModernLabSuite
-      - VirtualizationTools
-
-  # Engineering workstations with discrete GPUs
-  - condition: hostname CONTAINS "ENG-" AND machine_type == "desktop" AND ANY gpu_names CONTAINS "NVIDIA"
-    managed_installs:
-      - CADSoftware
-      - SimulationTools
-
-  # Fallback for systems outside corporate / education domains
-  - condition: NOT (domain == "CORPORATE" OR domain == "EDUCATION")
-    managed_installs:
-      - BasicProductivitySuite
-      - StandardSecurity
-      - RemoteSupport
-
-optional_installs:
-  - OptionalCreativeTools
-  - DeveloperExtensions
-  - SpecializedUtilities
+      - ExampleModernApp
+    managed_uninstalls:
+      - ExampleLegacyApp
+    managed_updates:
+      - ExampleBrowser
+    optional_installs:
+      - ExampleUtility
 ```
 
-This example demonstrates:
-- Combined AND/OR expressions in a single `condition` string
-- Architecture and OS-version awareness for modern vs. legacy systems
-- Hardware-aware deployment via `gpu_names` with `ANY`
-- A fallback `NOT (...)` condition for unmatched systems
+Those four lists, and a [nested `conditional_items`](#nested-conditional_items), are all a
+conditional block can hold. `default_installs`, `featured_items`, `catalogs` and
+`included_manifests` are manifest-level keys and have no effect inside one — they are
+silently dropped.
 
-This system provides the flexibility of Munki-style conditional items while staying within the Windows-focused fact model and expression syntax supported by Cimian.
+Items produced by a matched conditional are ordinary manifest items. They are attributed
+to the manifest that contained the conditional, and they take part in the same
+[action precedence](Manifests#action-precedence) as everything else.
+
+`condition` is always a single string. There is no dictionary form
+(`condition: {key:, operator:, value:}`), and no plural `conditions:` list with a
+`condition_type: AND|OR`. Express all the logic in the one string.
+
+## When conditions are evaluated
+
+All conditional blocks in the manifest tree are deferred until the whole tree has been
+walked, then evaluated together. That ordering matters for one fact in particular: by the
+time any condition runs, the `catalogs` fact holds the complete catalog set contributed by
+every manifest in the tree, not just the ones read so far.
+
+Device facts are collected once per run, before evaluation. If fact collection fails
+entirely, the run continues against a minimal set — hostname, architecture, OS version,
+catalogs, plus `machine_type` of `desktop` and `machine_model` of `Unknown` — so
+conditions still evaluate rather than aborting the run.
+
+A blank or whitespace-only `condition` is skipped: the block contributes nothing.
+
+## Grammar
+
+```
+expression    -> orExpression
+orExpression  -> andExpression ( "OR" andExpression )*
+andExpression -> notExpression ( "AND" notExpression )*
+notExpression -> "NOT" notExpression | primary
+primary       -> comparison | "(" expression ")" | anyExpression
+anyExpression -> "ANY" comparison
+comparison    -> fact operator value
+```
+
+Precedence is `NOT`, then `AND`, then `OR`. Use parentheses whenever a mixed expression
+would otherwise be ambiguous to a reader — `a OR b AND c` means `a OR (b AND c)`, which is
+rarely what someone skim-reading the manifest assumes.
+
+`AND`, `OR`, `NOT`, `ANY` and the word forms of the operators are case-insensitive.
+Built-in fact names are case-insensitive too; custom fact names must be written in
+lowercase, as described in
+[Conditional-Facts-Reference](Conditional-Facts-Reference#custom-facts).
+
+There is no single `=` operator and no `&&` or `||`. A condition written with them does
+not parse, and evaluates as false.
+
+Values may be single-quoted, double-quoted, or bare. **Quote any value containing a space,
+a dot, a hyphen, a backslash or an asterisk.** Bare values are read as runs of letters,
+digits and underscores only; every other character is discarded, so an unquoted
+`machine_model == Example Desktop 7090` silently compares against `Example` alone.
+
+## Operators
+
+| Operator | Word form | Behaviour |
+|---|---|---|
+| `==` | `EQUALS` | Case-insensitive equality. Against a list fact this is **membership**: `catalogs == "Staging"` is true when the list contains `Staging`. |
+| `!=` | `NOT_EQUALS` | Negation of the above. |
+| `CONTAINS` | — | Case-insensitive substring. Against a list fact, true if any element contains the substring. |
+| `DOES_NOT_CONTAIN` | — | Negation of `CONTAINS`. |
+| `BEGINSWITH` | — | Case-insensitive prefix match. Not list-aware — a list fact is stringified first. |
+| `ENDSWITH` | — | Case-insensitive suffix match. Not list-aware. |
+| `LIKE` | — | Not a glob. See [Limitations](#limitations). |
+| `IN` | — | Membership in a comma-separated string. See [Limitations](#limitations). |
+| `>` `<` `>=` `<=` | `GREATER_THAN`, `LESS_THAN`, `GREATER_THAN_OR_EQUAL`, `LESS_THAN_OR_EQUAL` | Numeric comparison when both sides parse as numbers, otherwise a case-insensitive string comparison. |
+| `ANY` | — | Prefix form over a list fact: `ANY <fact> <operator> <value>`. |
+
+`ANY` iterates a list fact and is true if any element satisfies the comparison. It
+supports only `==`/`EQUALS`, `!=`/`NOT_EQUALS` and `CONTAINS` as sub-operators; every
+other operator returns false for every element. A fact that is not a list, or that does
+not exist, makes the whole `ANY` expression false.
+
+An unknown fact name resolves to nothing, and nothing stringifies to the empty string.
+So `unknownfact == ""` is true and `unknownfact != "x"` is true. There is no
+"undefined fact" error — a typo in a fact name produces a condition that quietly matches
+or quietly does not, depending on which way you wrote it.
+
+A condition the parser cannot handle is caught and evaluated as **false**. A malformed
+condition never fails the run; it simply never matches, and the items under it never
+deploy.
+
+## Worked examples
+
+### Architecture
+
+Architecture values are `x64`, `x86`, `ARM64` and `ARM`. Comparison is case-insensitive,
+so either casing works.
+
+```yaml
+conditional_items:
+  - condition: arch == "arm64"
+    managed_installs:
+      - ExampleAppArm64
+  - condition: arch == "x64"
+    managed_installs:
+      - ExampleAppX64
+```
+
+### OS version
+
+`os_vers_major`, `os_vers_minor` and `os_build_number` are integers, so the comparison
+operators are genuinely numeric here.
+
+Test the **build number**, not the major version. `os_vers_major` is the kernel major
+version, which is `10` on both Windows 10 and Windows 11, so `os_vers_major >= 11` never
+matches anything. The Windows 11 boundary is build 22000.
+
+```yaml
+conditional_items:
+  - condition: os_build_number >= 22000
+    managed_installs:
+      - ExampleModernApp
+  - condition: os_build_number < 22000
+    managed_installs:
+      - ExampleLegacyApp
+```
+
+### Hostname pattern
+
+`CONTAINS` and `BEGINSWITH` are the two workhorses. Build an OR chain across the naming
+patterns that identify a role.
+
+```yaml
+conditional_items:
+  - condition: hostname BEGINSWITH "LAB-" OR hostname BEGINSWITH "STUDIO-"
+    managed_installs:
+      - ExampleImageEditor
+      - ExampleVectorEditor
+  - condition: hostname BEGINSWITH "WS-" AND NOT hostname CONTAINS "KIOSK"
+    optional_installs:
+      - ExampleDiagramTool
+```
+
+### Machine type
+
+`machine_type` is one of `laptop`, `desktop`, `virtual`, `server`.
+
+```yaml
+conditional_items:
+  - condition: machine_type == "laptop"
+    managed_installs:
+      - ExampleVpnClient
+  - condition: machine_type == "virtual"
+    managed_uninstalls:
+      - ExampleGpuDriverPack
+```
+
+### Domain membership
+
+`joined_type` is the more useful fact of the two — it distinguishes a directory-joined
+device from a cloud-joined or hybrid one. `domain` holds the directory domain name, and
+`isdomainjoined` is a plain boolean.
+
+```yaml
+conditional_items:
+  - condition: joined_type == "hybrid" OR joined_type == "domain"
+    managed_installs:
+      - ExampleDirectoryTools
+  - condition: joined_type == "workgroup"
+    managed_installs:
+      - ExampleStandaloneAgent
+  - condition: domain == "contoso"
+    optional_installs:
+      - ExampleInternalPortal
+```
+
+### Hardware
+
+```yaml
+conditional_items:
+  - condition: ram_total_gb >= 32 AND ANY gpu_vendors CONTAINS "NVIDIA"
+    managed_installs:
+      - ExampleRenderPlugin
+  - condition: npu_available == true
+    optional_installs:
+      - ExampleLocalInference
+  - condition: gpu_pci_ids CONTAINS "DEV_24B0"
+    managed_installs:
+      - ExampleWorkstationGpuDriver
+```
+
+### Catalog assignment
+
+`catalogs` is a list, so use `ANY` — or `==`, which behaves as membership against a list.
+
+```yaml
+conditional_items:
+  - condition: ANY catalogs == "Testing"
+    optional_installs:
+      - ExampleBetaTool
+  - condition: NOT (ANY catalogs == "Testing")
+    managed_installs:
+      - ExampleStableTool
+```
+
+## Limitations
+
+Three behaviours differ from what the syntax suggests. Each has a working alternative.
+
+### `IN` with a bracketed list matches only the first value
+
+`IN` looks like it accepts a list. It does not. Square brackets, braces and commas are
+not recognised by the tokenizer and are discarded, and the operator consumes exactly one
+value token — the remaining tokens are dropped without an error. A parenthesised list,
+`domain IN ("CORP", "EDU")`, fails to parse instead, so the whole condition is false.
+
+This is **broken**. It tests `domain IN "CORP"` and nothing else:
+
+```yaml
+conditional_items:
+  - condition: domain IN ["CORP", "EDU", "RESEARCH"]
+    managed_installs:
+      - ExampleApp
+```
+
+`IN` does work against a single comma-separated *string*, because the right-hand side is
+split on commas when it is a string:
+
+```yaml
+conditional_items:
+  - condition: domain IN "CORP,EDU,RESEARCH"
+    managed_installs:
+      - ExampleApp
+```
+
+Prefer an explicit `OR` chain anyway. It is unambiguous, it survives a value that contains
+a comma, and it reads the same way to anyone who has used the other operators:
+
+```yaml
+conditional_items:
+  - condition: domain == "CORP" OR domain == "EDU" OR domain == "RESEARCH"
+    managed_installs:
+      - ExampleApp
+```
+
+### `LIKE` is a substring match, not a wildcard match
+
+`LIKE` deletes every `*` from the pattern and then does a plain case-insensitive
+substring test. `'Design*'`, `'*Design'` and `'*Design*'` are therefore identical — none
+of them anchors anything. A pattern with an interior wildcard, such as `'LAB*01'`, becomes
+the literal substring `LAB01` and will not match `LAB-STUDIO-01`.
+
+Use the operator that says what you mean:
+
+```yaml
+conditional_items:
+  - condition: hostname BEGINSWITH "LAB-"
+    managed_installs:
+      - ExampleLabApp
+  - condition: hostname ENDSWITH "-01"
+    managed_installs:
+      - ExampleFirstSeatApp
+  - condition: hostname CONTAINS "STUDIO"
+    managed_installs:
+      - ExampleStudioApp
+```
+
+For an interior pattern, combine two tests:
+
+```yaml
+conditional_items:
+  - condition: hostname BEGINSWITH "LAB" AND hostname ENDSWITH "01"
+    managed_installs:
+      - ExampleApp
+```
+
+### Nested `conditional_items`
+
+A conditional block can contain another. The inner block is evaluated only when the outer
+one matches, so this deploys `ExampleDevTools` to `WS-` computers in the `CORP` domain:
+
+```yaml
+conditional_items:
+  - condition: domain == "CORP"
+    managed_installs:
+      - ExampleCorpApp
+    conditional_items:
+      - condition: hostname BEGINSWITH "WS-"
+        managed_installs:
+          - ExampleDevTools
+```
+
+The same logic can be written flat, with each level of nesting as another conjunct:
+
+```yaml
+conditional_items:
+  - condition: domain == "CORP"
+    managed_installs:
+      - ExampleCorpApp
+  - condition: domain == "CORP" AND hostname BEGINSWITH "WS-"
+    managed_installs:
+      - ExampleDevTools
+```
+
+The flat form is more verbose, but you can reorder or delete a branch without disturbing
+its siblings.
+
+## Testing a condition
+
+Conditions are evaluated during an ordinary run, so the safe way to test one is a
+check-only session, which resolves manifests and reports what would happen without
+installing anything:
+
+```powershell
+sudo managedsoftwareupdate -v --checkonly
+```
+
+The verbose output reports the collected facts before evaluation and attributes every
+resulting item to the manifest that produced it, so you can confirm both that a fact holds
+the value you expected and that the block matched.
+
+Build expressions up rather than writing them whole. Start with the single comparison you
+are least sure of, confirm it matches, then add conjuncts. Because a malformed condition
+evaluates to false rather than erroring, a condition that never matches and a condition
+that cannot parse look the same from the outside — testing one comparison at a time is
+what tells them apart.
+
+## Conditions on a package
+
+`installable_condition` in a pkgsinfo is a condition the computer has to meet for that package
+to be installed. It uses the same syntax and facts as a manifest condition, and it applies
+whichever manifest asks for the package.
+
+```yaml
+name: ExampleDriver
+version: "2.0"
+installable_condition: ANY gpu_vendors == "NVIDIA"
+```
+
+- With several versions of a package in the catalogs, the client uses the highest one whose
+  condition the computer meets. A new version can be limited to some computers this way, while
+  the others stay on the previous one.
+- When the computer meets none of them, the package is not installed, updated, downloaded or
+  offered in Managed Software Center. The log says which condition was not met.
+- If the package is already installed, it stays listed and can still be removed.
+- A package that requires it is installed without it.
+- A condition that cannot be read counts as not met, and the client prints a warning.
+
+Clients released before this key existed ignore it and install the package. If some of your
+computers still run one, set `minimum_cimian_version` too, which those clients already obey.
+
+## See also
+
+- [Conditional-Facts-Reference](Conditional-Facts-Reference)
+- [Manifests](Manifests)
+- [Client-Identifier-Resolution](Client-Identifier-Resolution)
+- [Using-Catalogs](Using-Catalogs)
+- [managedsoftwareupdate](managedsoftwareupdate)
+- [Troubleshooting](Troubleshooting)

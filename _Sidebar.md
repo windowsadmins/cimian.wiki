@@ -1,49 +1,90 @@
-**[Cimian](Home)**
+**[Home](Home)**
 
-**Start here**
-- [Coming From Munki](Coming-From-Munki)
-- [Installation](Installation)
+**Introduction**
+- [Overview](Overview)
+- [Getting Started](Getting-Started)
+- [Demonstration Setup](Demonstration-Setup)
+- [Cimian for Munki Admins](Cimian-for-Munki-Admins)
+- [Glossary](Glossary)
+- [FAQ](Frequently-Asked-Questions)
+
+**Installing Cimian**
+- [Installing Cimian](Installing-Cimian)
+- [Removing Cimian](Removing-Cimian)
+- [Deploying With Intune](Deploying-Cimian-With-Intune)
+- [Bootstrapping](Bootstrapping-With-Cimian)
+- [Updating Cimian](Updating-Cimian)
+
+**Command-line tools**
+- [All tools](Command-Line-Tools)
+- [managedsoftwareupdate](managedsoftwareupdate)
+- [cimitrigger](cimitrigger)
+- [cimiwatcher](cimiwatcher)
+- [cimistatus](cimistatus)
+- [cimiimport](cimiimport)
+- [cimipkg](cimipkg)
+- [makepkginfo](makepkginfo)
+- [makecatalogs](makecatalogs)
+- [manifestutil](manifestutil)
+- [repoclean](repoclean)
+
+**Managed Software Center**
+- [Managed Software Center](Managed-Software-Center)
+- [Optional Installs](Optional-Installs-And-Self-Service)
+- [Featured Items](Featured-Items)
+- [Branding](client-resources-sync)
+- [Icons And Screenshots](Product-Icons-And-Screenshots)
+
+**Client configuration**
 - [Client Configuration](Client-Configuration)
-- [CLI Reference](CLI-Reference)
-- [Architecture](Architecture)
-- [Project Structure](Project-Structure)
+- [How Cimian Runs](How-Cimian-Runs)
+- [Client Identifier Resolution](Client-Identifier-Resolution)
+- [Configuring With Intune](Configuring-Clients-With-Intune)
 
-**Repository**
-- [Repository Layout](Repository-Layout)
-- [Pkgsinfo Reference](Pkgsinfo-Reference)
+**The repository**
+- [The Cimian Repository](The-Cimian-Repository)
+- [Using Catalogs](Using-Catalogs)
+- [Promoting Between Catalogs](Promoting-Between-Catalogs)
+- [Securing The Repository](Securing-The-Repository)
+- [Cimian With Git](Cimian-With-Git)
+
+**Manifests**
 - [Manifests](Manifests)
-- [Catalogs and Promotion](Catalogs-And-Promotion)
-- [RepoClean](RepoClean)
-
-**Authoring packages**
-- [Installation Checks](Installation-Checks)
-- [Uninstall Methods](Uninstall-Methods)
-- [Uninstallable Key](Uninstallable-Key)
 - [Conditional Items](Conditional-Items)
-- [Importing EXE Bundle Installers](Importing-EXE-Bundle-Installers)
-- [PowerShell Execution Policy](PowerShell-Execution-Policy)
-- [Chocolatey Shim Prevention](Chocolatey-Shim-Prevention)
-- [Managed Profiles and Apps](Managed-Profiles-And-Apps)
+- [Conditional Facts Reference](Conditional-Facts-Reference)
 
-**Client runtime**
-- [Bootstrap Mode](Bootstrap-Mode)
-- [CimianWatcher Service](CimianWatcher-Service)
-- [Self-Update](Self-Update)
+**pkgsinfo**
+- [Introduction](Introduction-To-pkgsinfo-Files)
+- [Supported Keys](Supported-pkgsinfo-Keys)
+- [Installer Types](Installer-Types)
+- [How Cimian Decides](How-Cimian-Decides-What-Needs-To-Be-Installed)
+- [Installs Arrays](Installs-Arrays)
+- [Version Comparisons](Version-Comparisons)
+- [Scripts In pkgsinfo](Scripts-In-pkgsinfo)
+- [Uninstalling Software](Uninstalling-Software)
+- [Blocking Applications](Blocking-Applications)
+- [Dependencies And Update Chains](Dependencies-And-Update-Chains)
+- [EXE Bundle Installers](Importing-EXE-Bundle-Installers)
+
+**Common operations**
+- [Installing Software](Installing-Software)
+- [On Demand Items](On-Demand-Items)
+
+**Advanced**
+- [Preflight And Postflight Scripts](Preflight-And-Postflight-Scripts)
 - [Install Loop Prevention](Install-Loop-Prevention)
+- [Force Installs And Deadlines](Force-Installs-And-Deadlines)
+- [The Download Cache](The-Download-Cache)
+- [Managed Profiles And Apps](Managed-Profiles-And-Managed-Apps)
 
-**Diagnostics**
+**Troubleshooting**
 - [Troubleshooting](Troubleshooting)
 - [Logging](Logging)
-- [Error Reporting](Error-Reporting)
-- [Item Source Traceability](Item-Source-Traceability)
-- [CimiTrigger Troubleshooting](CimiTrigger-Troubleshooting)
-- [Privilege Elevation](Privilege-Elevation)
+- [Item Status Reference](Item-Status-Reference)
+- [Reporting Data Contract](Reporting-Data-Contract)
 
-**Integrations**
-- [CSP OMA-URI Configuration](CSP-OMA-URI-Configuration)
-- [ReportMate Status Specification](ReportMate-Status-Specification)
-- [CimianStatus UI](CimianStatus-UI)
-
-**Contributing**
-- [Development](Development)
-- [FAQ](FAQ)
+**Developing Cimian**
+- [Architecture](Architecture)
+- [Building Cimian](Building-Cimian)
+- [Release Process](Release-Process)
+- [Contributing](Contributing)

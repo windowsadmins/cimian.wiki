@@ -1,294 +1,247 @@
 # Architecture
 
-Cimian has no server component. A web server hands out static YAML and installer
-payloads; everything that decides anything runs on the endpoint. This is the same
-architecture as [Munki](https://github.com/munki/munki), and for the same reason:
-the repository is a set of files, so it can live in git, be reviewed as pull
-requests, and be served by anything that can serve files over HTTP.
+This page describes how the Cimian source is organised and how the shipped
+components behave at runtime. It is written for someone about to make their first
+change to the codebase: where the code for a given tool lives, which project
+produces which executable, what the shared libraries are responsible for, and how
+the client, the watcher service, the trigger and the two graphical applications
+reach each other on a running machine.
 
-This page covers the pieces that ship, the order a managed-software run proceeds
-in, where state lands on disk, what goes over the network, and how the client,
-the watcher service and the status UI relate to one another.
+For building and testing what you change, see [Building Cimian](Building-Cimian).
 
-For the source tree rather than the deployed shape, see
-[Project Structure](Project-Structure).
+## Repository layout
 
-## The shape of the system
+| Directory | Contents |
+|---|---|
+| `cli/` | One directory per command-line executable. Each is its own project. |
+| `gui/` | The two graphical applications, `CimianStatus` and `ManagedSoftwareCenter`. |
+| `shared/` | Class libraries shared by the tools: `core`, `engine`, `infrastructure`, `import`. |
+| `tests/` | The xUnit test project, hand-authored fixtures, the smoke test, and the container test harness. |
+| `build/` | Packaging inputs: MSI support scripts, install and uninstall custom-action scripts, the NuGet spec templates. |
+| `build.ps1` | The build and packaging orchestrator. |
+| `Directory.Build.props` | Properties applied to every project: target framework, publish settings, shared package references. |
+| `CimianTools.sln` | The solution. |
+| `wiki/` | The source of this wiki. |
+
+`cli/cimipkg` is a git submodule, not part of this repository's own history. Clone
+with `--recurse-submodules` or the solution will not restore.
+
+## Projects and the binaries they produce
+
+Every command-line project sets an `AssemblyName` in lower case that matches the
+command you type, so the project directory, the assembly and the installed
+executable all share a name.
+
+| Project | Produces |
+|---|---|
+| `cli/managedsoftwareupdate` | `managedsoftwareupdate.exe` |
+| `cli/cimiwatcher` | `cimiwatcher.exe` |
+| `cli/cimitrigger` | `cimitrigger.exe` |
+| `cli/cimiimport` | `cimiimport.exe` |
+| `cli/cimipkg` | `cimipkg.exe` (submodule) |
+| `cli/makecatalogs` | `makecatalogs.exe` |
+| `cli/makepkginfo` | `makepkginfo.exe` |
+| `cli/manifestutil` | `manifestutil.exe` |
+| `cli/repoclean` | `repoclean.exe` |
+| `gui/CimianStatus` | `cimistatus.exe` |
+| `gui/ManagedSoftwareCenter` | `Managed Software Center.exe` |
+
+`gui/CimianStatus` is the WPF project behind `cimistatus.exe`, so its project name and
+its executable name differ. `build.ps1` maps the tool name `cimistatus` to it.
+
+Every project targets `net10.0-windows` and publishes self-contained, so a managed
+machine needs no .NET runtime installed. The two graphical projects target
+`net10.0-windows10.0.19041.0`, and Managed Software Center sets a platform minimum
+of 10.0.17763.0. There is no
+cross-platform target and no x86 runtime identifier; the only architectures are
+`win-x64` and `win-arm64`.
+
+## The shared libraries
+
+**`shared/core` — `Cimian.Core`.** The library everything else references. It owns:
+
+- `CimianPaths`, the single definition of every on-disk location the tools use —
+  `C:\ProgramData\ManagedInstalls` and its subdirectories, `C:\Program Files\Cimian`,
+  the trigger flag files, `Config.yaml`, `InstallInfo.yaml`, `SelfServeManifest.yaml`.
+  Never hardcode one of these paths in a tool; add or use a constant here.
+- `Models/` — the deserialised shapes of catalogs, manifests, `InstallInfo.yaml`,
+  system facts, install triggers, installation-state results, reporting records and
+  the status reason codes.
+- `Version/VersionService` — version normalisation and comparison, described on
+  [Version Comparisons](Version-Comparisons).
+- `Services/` — `LoopGuard` (install-loop suppression, see
+  [Install Loop Prevention](Install-Loop-Prevention)), `SessionLogger` (the
+  day-nested session log tree described on [Logging](Logging)), `DataExporter`
+  (the reporting export described on [Reporting Data Contract](Reporting-Data-Contract)),
+  `SelfUpdateService` (staging and applying Cimian's own MSI, see
+  [Updating Cimian](Updating-Cimian)), `SelfServiceManifestService`,
+  `BootstrapArgsBuilder`, `ConsoleLogger`, `YamlUtils`, and the usage-data
+  abstraction behind stale-software removal.
+
+`Cimian.Core` grants `InternalsVisibleTo` to `Cimian.Tests`, so internal types are
+testable without being public API.
+
+**`shared/engine` — `Cimian.Engine`.** The predicate engine only: the parser and
+evaluator for the conditional expressions used by `conditional_items` and by
+pkgsinfo conditions. See [Conditional Items](Conditional-Items).
+
+**`shared/infrastructure` — `Cimian.Infrastructure`.** Machine inspection:
+`SystemFactsCollector` gathers the facts a predicate can test (hardware, OS, domain
+and Entra join state, MDM enrollment), and `GpuIdentity` resolves a display
+adapter's PCI hardware ID so a driver predicate still works when no vendor driver
+is bound.
+
+**`shared/import` — `Cimian.Import`.** The installer-import workflow — metadata
+extraction, prompting, pkgsinfo generation, repository placement — factored out of
+`cimiimport` so a graphical admin tool can host the same code. It is a library, and
+it is the one shared project not listed in `CimianTools.sln`; it builds because
+`cli/cimiimport` references it.
+
+The dependency direction is strictly one way: `Core` depends on nothing of Cimian's,
+`Infrastructure` and `Import` depend on `Core`, `Engine` depends on `Core` and
+`Infrastructure`, and the tools depend on some subset of those.
+
+## Shared services the tools have in common
+
+- **Paths and state.** Every tool resolves state through `CimianPaths`. All runtime
+  data lives under `C:\ProgramData\ManagedInstalls`; nothing writable lives in
+  Program Files.
+- **Configuration.** `Config.yaml` is read with PascalCase keys, then overridden by
+  machine settings and policy in the registry. See
+  [Client Configuration](Client-Configuration).
+- **YAML.** One serializer library, YamlDotNet, across every tool.
+- **Logging.** Serilog with console, file and event-log sinks is referenced
+  repository-wide; the session log layout is produced by `SessionLogger`.
+- **Argument parsing is not uniform.** `managedsoftwareupdate` uses
+  CommandLineParser with `[Option]` attributes; every other tool uses
+  System.CommandLine. That is why flag spellings differ between tools, as
+  [Command-Line Tools](Command-Line-Tools) notes. Match the parser already in the
+  tool you are editing rather than introducing a third.
+
+`Cimian.Infrastructure` still lists Polly as a package reference, but no source file
+uses it. Cimian has no cloud storage SDK and no proxy setting; the client
+fetches from the repository over HTTP or HTTPS.
+
+## How the pieces talk at runtime
+
+Five programs are involved on a managed machine.
+
+`managedsoftwareupdate` is the engine. It does the work and holds no server of its
+own. It is started three ways: by the hourly scheduled task with `--auto`, by the
+`CimianWatcher` service when a trigger flag file appears, or by an administrator
+typing it in an elevated shell.
+
+`cimiwatcher` runs as the `CimianWatcher` Windows service under LocalSystem. It
+polls `C:\ProgramData\ManagedInstalls` every ten seconds for two flag files —
+`.cimian.bootstrap` for a run with a visible GUI, `.cimian.headless` for a silent
+one. It reads an optional argument line out of the file, **deletes the file**, then
+launches `managedsoftwareupdate`, and for the GUI case also launches
+`cimistatus.exe`. An in-process flag serialises runs; if a run is already active the
+flag file is left on disk and picked up on the next poll. Because the file is
+deleted before the engine starts, a triggered run does not see itself as being in
+bootstrap mode. The same executable also manages its own service registration:
+`cimiwatcher install`, `remove`, `start`, `stop`, `status`, plus `debug` to run the
+watcher in the console and `service` for the service control manager itself.
+
+`cimitrigger` writes those same flag files from the command line — `cimitrigger gui`
+and `cimitrigger headless` — and falls back to direct elevation if the service does
+not consume the file.
+
+`cimistatus` (the WPF window) and `Managed Software Center` (the WinUI 3 self-service
+portal) are the two graphical applications. Managed Software Center also writes
+`.cimian.bootstrap` to start work, which is how a standard user gets an elevated run
+without a UAC prompt: the SYSTEM-context service does the launching.
+
+### Status IPC
+
+Progress reporting is a loopback TCP connection carrying newline-delimited UTF-8
+JSON, one message object per line. The direction is the opposite of what the names
+suggest: **the graphical application is the server and `managedsoftwareupdate` is
+the client.**
+
+| Port | Listener | Client |
+|---|---|---|
+| 19847 | `cimistatus` | `managedsoftwareupdate` started without `--status-port` |
+| 19848 | `Managed Software Center` | `managedsoftwareupdate` started with `--status-port 19848` |
+
+Both listeners bind `IPAddress.Loopback` only, so nothing is reachable off the
+machine. The engine connects to `127.0.0.1` on the port given by `--status-port`,
+which defaults to 19847. Managed Software Center appends `--status-port 19848` to
+every argument line it writes into the trigger file, so its runs report to it rather
+than to the login-window window. The split exists because a locked machine can be
+showing `cimistatus` in the login session while a user session runs Managed Software
+Center; one shared port made the two collide. Managed Software Center retries the
+bind every two seconds if the port is in use.
+
+The connection is duplex. The engine sends `statusMessage`, `detailMessage`,
+`percentProgress`, `displayLog`, `itemStatus` and `quit`; the graphical application
+can send `{"type":"stop"}` back, which is the only command the engine acts on — it
+cancels the run. `cimistatus` does not understand `itemStatus`, so per-item
+lifecycle detail appears only in Managed Software Center. Neither `quit` nor a
+dropped connection closes `cimistatus`; it pins progress at 100% and waits for the
+user.
+
+### File-based coupling
+
+Everything else the components share, they share through files under
+`C:\ProgramData\ManagedInstalls`:
+
+- `.cimian.bootstrap` / `.cimian.headless` — trigger files, written by
+  `cimitrigger` or Managed Software Center, consumed and deleted by the watcher.
+- `.cimian.selfupdate` — marks a staged update of Cimian itself.
+- `InstallInfo.yaml` — the engine's view of pending work; Managed Software Center
+  reads it and watches it for changes to detect a run finishing.
+- `SelfServeManifest.yaml` — the user's self-service selections, written by
+  Managed Software Center and read by the engine.
+- `logs/` and `reports/` — session logs and the reporting exports.
 
 ```mermaid
-flowchart LR
-    subgraph repo["Repository (static HTTP or UNC)"]
-        M["manifests/*.yaml"]
-        C["catalogs/*.yaml"]
-        P["pkgs/**"]
-        I["icons/*"]
-    end
-
-    subgraph endpoint["Managed endpoint"]
-        W["CimianWatcher service<br/>(SYSTEM, polls flag files)"]
-        T["Scheduled tasks<br/>hourly run + 4-hourly watchdog"]
-        MSU["managedsoftwareupdate.exe<br/>(the agent)"]
-        S["cimistatus.exe /<br/>Managed Software Center"]
-        D[("C:\ProgramData\ManagedInstalls")]
-    end
-
-    subgraph admin["Admin workstation or CI runner"]
-        A["cimiimport, cimipkg,<br/>makepkginfo, makecatalogs,<br/>manifestutil, repoclean"]
-    end
-
-    A -->|writes| repo
-    repo -->|HTTP GET| MSU
-    W -->|launches| MSU
-    T -->|launches| MSU
-    MSU <-->|TCP 19847| S
-    MSU -->|reads and writes| D
+flowchart TD
+    T["Scheduled task<br/>--auto"] --> E
+    A["Administrator shell"] --> E
+    G["cimitrigger"] -->|writes flag file| F[".cimian.bootstrap<br/>.cimian.headless"]
+    M["Managed Software Center<br/>(user session)"] -->|writes flag file| F
+    F -->|polled every 10 s| W["CimianWatcher service<br/>(cimiwatcher, LocalSystem)"]
+    W -->|launches| E["managedsoftwareupdate"]
+    W -->|launches, GUI runs only| S["cimistatus"]
+    E -->|TCP 127.0.0.1:19847| S
+    E -->|TCP 127.0.0.1:19848| M
+    E --> D["C:\ProgramData\ManagedInstalls"]
+    M --> D
 ```
 
-Nothing initiates a connection to the endpoint. There is no agent-to-server
-channel, no check-in, no push. Inventory and reporting are somebody else's job —
-Cimian writes structured reports to disk and an inventory agent collects them.
-See [ReportMate Status Specification](ReportMate-Status-Specification) for the
-contract that integration relies on.
+## Versioning of assemblies
 
-## What ships
+`Directory.Build.props` stamps `AssemblyVersion`, `FileVersion` and `Version` with
+the current time in `yyyy.MM.dd.HHmm` form, evaluated per project as it compiles.
+`build.ps1` overrides all three with one version for the whole build, so a
+`build.ps1` build is internally consistent while a bare `dotnet build` can produce
+projects whose versions differ by a minute. If you are comparing a tool's
+`--version` output across the set, build through `build.ps1`.
 
-The MSI installs eleven executables into `C:\Program Files\Cimian\`, which the
-installer adds to the machine `PATH`. All are self-contained, single-file .NET
-binaries; there is no runtime prerequisite.
+## Making your first change
 
-| Executable | Role | Runs where |
-|---|---|---|
-| `managedsoftwareupdate.exe` | The agent. Resolves manifests and catalogs, decides, downloads, installs, removes, reports. | Endpoint, as SYSTEM |
-| `cimiwatcher.exe` | The `CimianWatcher` service. Polls for flag files and launches the agent. | Endpoint, as SYSTEM |
-| `cimitrigger.exe` | Writes a flag file (or elevates directly) to start a run. | Endpoint, any user |
-| `cimistatus.exe` | The small progress window shown during a run. | Endpoint, user session |
-| `Managed Software Center.exe` | The self-service application. | Endpoint, user session |
-| `cimiimport.exe` | Imports an installer into the repository: copies the payload, generates a pkgsinfo, regenerates catalogs. | Admin workstation |
-| `cimipkg.exe` | Builds a package (MSI, nupkg, pkg) from a project directory. | Admin workstation |
-| `makepkginfo.exe` | Generates a pkgsinfo from an installer without importing it. | Admin workstation |
-| `makecatalogs.exe` | Regenerates `catalogs/` from `pkgsinfo/`. | Admin workstation |
-| `manifestutil.exe` | Reads and edits manifests. | Admin workstation |
-| `repoclean.exe` | Prunes superseded versions and finds orphaned payloads. | Admin workstation |
+Locate the behaviour first. Client-side decisions about what to install belong in
+`cli/managedsoftwareupdate/Services`; conditional expression evaluation belongs in
+`shared/engine`; anything about a fact a condition can test belongs in
+`shared/infrastructure`; anything about a path, a model shape or a cross-tool
+service belongs in `shared/core`. Repository-side behaviour belongs in the relevant
+`cli/` tool, except for the import workflow, which lives in `shared/import`.
 
-The repository tools are installed on endpoints too — they are in the same MSI —
-but nothing on an endpoint invokes them. Full flag and exit-code detail for every
-one of them is in the [CLI Reference](CLI-Reference).
+Then add a test in `tests/`, build, and run the suite — see
+[Building Cimian](Building-Cimian) — and read [Contributing](Contributing) for the
+branch and pull request conventions.
 
-Internally the executables share three libraries: `Cimian.Core` (models, paths,
-session logging, loop suppression, self-update), `Cimian.Engine` (the predicate
-evaluator behind [Conditional Items](Conditional-Items)) and
-`Cimian.Infrastructure` (system-fact collection).
+## See also
 
-## The order a run proceeds in
-
-A run is a single invocation of `managedsoftwareupdate`. It is elevated,
-single-instance (a global mutex named `Global\CimianManagedSoftwareUpdate_v2`
-makes a second instance exit `1`) and it either completes or is truncated — there
-is no resumable state between phases beyond the download cache.
-
-The verbose log prints each phase as a banner, so the phase names below are what
-you will actually see in `-vv` output.
-
-1. **Preflight.** `C:\ProgramData\ManagedInstalls\sbin\preflight.ps1`, if it
-   exists. Because preflight is allowed to rewrite `Config.yaml` — that is its
-   main use, setting `SoftwareRepoURL` or `ClientIdentifier` from something only
-   the endpoint knows — the configuration is reloaded after it returns. What
-   happens on failure is governed by `PreflightFailureAction`: `abort`, `warn`
-   or `continue`.
-
-2. **Manifest retrieval.** The client resolves its primary manifest by walking a
-   candidate chain, taking the first that does not return 404:
-
-   | Order | Candidate | Kind |
-   |---|---|---|
-   | 1 | Client certificate common name | configured |
-   | 2 | `ClientIdentifier` from configuration | configured |
-   | 3 | The machine name | probe |
-   | 4 | The hardware serial number | probe |
-   | 5 | `Orphaned` | catch-all |
-   | 6 | `site_default` | catch-all |
-
-   Only a 404 advances the chain. An auth failure, a 5xx or a network error
-   aborts resolution outright rather than silently degrading to `site_default` —
-   which would otherwise turn a broken web server into a fleet-wide manifest
-   change. Candidates are resolved lazily, so the WMI query for the serial number
-   never runs if an earlier candidate succeeds. Includes and nested manifests are
-   then walked; see [Manifests](Manifests).
-
-3. **Catalog loading.** Each catalog named by the resolved manifests is fetched
-   and cached. See [Catalogs and Promotion](Catalogs-And-Promotion).
-
-4. **Status checking.** For every item in the merged manifest, the detection
-   chain runs and produces a status, a reason and a machine-readable reason code.
-   This is the part that decides everything else, and it is documented on its own
-   page: [Installation Checks](Installation-Checks). Dependencies are resolved
-   here and the action summary is printed.
-
-   With `--checkonly` the run stops at the end of this phase, writes its reports,
-   and exits.
-
-5. **Filtering.** Items that passed detection are then dropped or deferred for
-   reasons that have nothing to do with whether they are installed:
-
-   | Filter | Effect |
-   |---|---|
-   | `install_window` | Deferred outside the window, unless `force_install_after_date` has passed, which overrides it. |
-   | `blocking_applications` | Deferred while any named process is running. Always applied, in every mode. |
-   | Active user in `--auto` | Only items marked unattended whose `restart_action` would not reboot or log the user out survive. Everything else waits for an idle machine or an interactive run. |
-
-6. **Precache.** Optional items marked `precache: true` are downloaded so they are
-   already local if a user later requests them from Managed Software Center.
-
-7. **Downloading.** Payloads are fetched to the cache and verified against the
-   pkgsinfo hash.
-
-8. **Self-update triage.** Any item detected as a Cimian core package is split out
-   of the install list, downloaded, and *scheduled* rather than installed — the
-   agent cannot replace the binary it is executing from. It is applied on the next
-   service restart. See [Self-Update](Self-Update).
-
-9. **Installing.** Regular items install, in dependency order.
-
-10. **Removing.** Uninstalls run after installs. Satisfied self-service removal
-    requests are then consumed so they do not re-queue every run. See
-    [Uninstall Methods](Uninstall-Methods).
-
-11. **Reports.** `InstallInfo.yaml` and the JSON reports under `reports\` are
-    written.
-
-12. **Postflight.** `sbin\postflight.ps1` runs *after* the reports are on disk and
-    *before* the session log is closed. Both halves of that sentence are
-    deliberate: postflight's purpose is to hand this session's state to a
-    reporting client, so it cannot run before the reports exist, and anything it
-    logs after the session closes is invisible.
-
-13. **Session complete.** The summary is printed and the session log is finalized.
-
-## Where state lives
-
-Every path is derived from `%ProgramData%` and `%ProgramFiles%` at runtime rather
-than hard-coded, so a relocated `ProgramData` is followed correctly.
-
-| Path | Contents |
-|---|---|
-| `C:\Program Files\Cimian\` | The executables and the MSI's support scripts. |
-| `C:\ProgramData\ManagedInstalls\` | Everything else. The system data root. |
-| `…\Config.yaml` | Client configuration. See [Client Configuration](Client-Configuration). |
-| `…\InstallInfo.yaml` | Last session's item state, read by Managed Software Center. |
-| `…\SelfServeManifest.yaml` | What the user asked for or asked to remove. |
-| `…\Cache\` | Downloaded payloads, with resume state. |
-| `…\catalogs\` | Cached catalogs. |
-| `…\manifests\` | Cached manifests. |
-| `…\icons\` | Cached icons for the self-service UI. |
-| `…\conditions\` | Operator-supplied scripts that contribute facts to predicates. |
-| `…\facts\` | Persisted hardware facts, notably the GPU adapter cache. |
-| `…\sbin\` | `preflight.ps1` and `postflight.ps1`. |
-| `…\Receipts\` | Install receipts. |
-| `…\SelfUpdateBackup\` | The previous agent, kept so a bad self-update can be rolled back. |
-| `…\reports\` | `sessions.json`, `events.json`, `items.json`, `packages.json`. |
-| `…\logs\YYYY-MM-DD\HHMM\` | One directory per session. |
-| `…\logs\installs\` | Verbose `msiexec` and MSIX logs, kept across sessions. |
-| `…\logs\selfupdate\` | Verbose logs from agent self-updates. |
-| `…\logs\packages\` | Per-package script output, one directory per package. |
-| `…\logs\cimiwatcher.log` | The watcher service's rolling log. |
-| `…\.cimian.bootstrap` | GUI trigger flag file. |
-| `…\.cimian.headless` | Headless trigger flag file. |
-| `…\.cimian.selfupdate` | A self-update is queued for the next restart. |
-| `…\cimian_selfcheck.json` | Written by `--self-check` when installation drift is found. |
-
-Two registry locations hold state rather than configuration:
-
-| Key | Contents |
-|---|---|
-| `HKLM\SOFTWARE\ManagedInstalls` | Recorded installed versions, the last resort in the detection chain. |
-| `HKLM\SOFTWARE\Cimian` | Agent state, including `InstalledPackages\` per-package records. |
-
-Configuration read from `HKLM\SOFTWARE\Policies\Cimian` is a separate matter and
-is covered in [Client Configuration](Client-Configuration).
-
-Log format, session structure and the JSON report schemas are on
-[Logging](Logging) and [Error Reporting](Error-Reporting).
-
-## What goes over the network
-
-Only the agent makes network requests, only over HTTP(S) (or a UNC path), and
-only GETs. Four URL shapes are constructed, all relative to `SoftwareRepoURL`:
-
-| Request | URL |
-|---|---|
-| Manifest | `<SoftwareRepoURL>/manifests/<name>.yaml` |
-| Catalog | `<SoftwareRepoURL>/catalogs/<name>.yaml` |
-| Payload | `<SoftwareRepoURL>/pkgs/<installer_location>` |
-| Icon | `<SoftwareRepoURL>/icons/<icon_name>` |
-
-Authentication, if the repository requires it, is applied in a fixed priority:
-credentials stored DPAPI-encrypted in the registry, then a bearer token, then
-HTTP basic auth. Requests carry no client identity beyond that — the manifest
-name in the URL is the entire "who am I" protocol. A client certificate, if one
-is present, is used for its common name during manifest resolution.
-
-Downloads use a `HEAD` first to size the payload and detect `Accept-Ranges`. If
-the server supports ranges, an interrupted download resumes rather than
-restarting; stalls longer than two minutes abort the attempt and retry with
-resume. Payloads are SHA-256 verified before being moved into place, and a
-successful verification is recorded so the next run does not re-hash a
-multi-gigabyte file it already checked.
-
-## The service and task model
-
-Three things can start a run, and they exist for different reasons.
-
-| Trigger | Mechanism | Cadence |
-|---|---|---|
-| `Cimian Managed Software Update Hourly` | Scheduled task, SYSTEM, highest privileges, hidden | Hourly, first run 5 minutes after install |
-| `Cimian Watchdog` | Scheduled task, SYSTEM, running `managedsoftwareupdate --self-check` | Every 4 hours, first run 10 minutes after install |
-| `CimianWatcher` service | Polls for `.cimian.bootstrap` / `.cimian.headless` every 10 seconds | On demand |
-
-The hourly task is the steady state. The watchdog does not install anything; it
-verifies that the expected executables are still present and writes
-`cimian_selfcheck.json` if they are not, so an inventory system can surface a
-half-broken install that would otherwise sit silent.
-
-The watcher service exists so that *anything that can write a file* can start a
-run — an MDM script, a GPO startup script, a logon task, a user clicking a button
-in a UI — with no MDM-specific code inside Cimian. Its whole interface is the
-existence of a file. The flag file may carry an `Args:` line to override the
-launched command line, which is how Managed Software Center drives a run while
-keeping its own UI. Details and diagnosis on
-[CimianWatcher Service](CimianWatcher-Service),
-[Bootstrap Mode](Bootstrap-Mode) and
-[CimiTrigger Troubleshooting](CimiTrigger-Troubleshooting).
-
-## Client, watcher and status UI
-
-These three are deliberately decoupled, because they run in different security
-contexts and one of them may not exist at all.
-
-- **The agent** must be elevated. It refuses to do real work otherwise, exiting
-  `1` with "Administrative access required." Informational flags
-  (`--show-config`, `--cache-status`, `--self-check`, `--loop-status`) work
-  unelevated.
-- **The watcher** runs as SYSTEM and is always resident, so it can launch an
-  elevated agent without any UAC interaction. This is why a user-initiated run
-  should go through a flag file rather than trying to elevate directly: the
-  service is already at the privilege level required. See
-  [Privilege Elevation](Privilege-Elevation).
-- **The status UI** runs in the user's session, unelevated. It cannot be a child
-  of the SYSTEM process in any useful sense, so the agent talks to it over a
-  loopback TCP listener on port `19847` by default, pushing status text, per-item
-  stages and percentages. `--status-port` moves it; Managed Software Center passes
-  its own port so the two listeners never collide.
-
-The consequence worth internalising is that the status window is a *view*, not a
-participant. If it is closed, not running, or blocked, the run proceeds exactly
-as it would otherwise; the agent's reports on disk are the authoritative record
-of what happened, not anything the window displayed. See
-[CimianStatus UI](CimianStatus-UI) and
-[Item Source Traceability](Item-Source-Traceability).
-
-## Related pages
-
-- [Coming From Munki](Coming-From-Munki) — the concept-by-concept mapping
-- [Installation Checks](Installation-Checks) — the detection chain in full
-- [Repository Layout](Repository-Layout) — the server side of the picture
-- [Troubleshooting](Troubleshooting) — when the above does not happen
+- [Building Cimian](Building-Cimian)
+- [Release Process](Release-Process)
+- [Contributing](Contributing)
+- [Command-Line Tools](Command-Line-Tools)
+- [How Cimian Runs](How-Cimian-Runs)
+- [cimiwatcher](cimiwatcher)
+- [cimitrigger](cimitrigger)
+- [cimistatus](cimistatus)
+- [Managed Software Center](Managed-Software-Center)
+- [Client Configuration](Client-Configuration)
+- [Logging](Logging)
