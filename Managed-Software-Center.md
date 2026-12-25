@@ -22,9 +22,10 @@ out of the user's session, so no consent prompt appears.
 
 Two consequences follow. Cimian must be installed and the `CimianWatcher` service must be
 running, or nothing a user clicks will ever happen. And the user's account must be able to
-write under `C:\ProgramData\ManagedInstalls`, because that is where the self-service
-selection file and the trigger file live; Cimian ships no ACL configuration for that
-directory, so it relies on the default `%ProgramData%` permissions.
+write to the `triggers\` and `selfservice\` folders under
+`C:\ProgramData\ManagedInstalls`, where MSC puts its run requests and the user's
+self-service choices. The installer sets those permissions; the rest of the directory is
+not writable by standard users.
 
 ## Launching it
 
@@ -34,13 +35,12 @@ The installer creates a Start Menu shortcut:
 C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Cimian\Managed Software Center.lnk
 ```
 
-It points at `Managed Software Center.exe` in the Cimian install directory. That shortcut is
-the only entry point. MSC is not started by a scheduled task, is not a service, and is not
-launched by `CimianWatcher` — the watcher launches the separate CimianStatus progress window
-instead, which is what a user sees during an unattended background run.
+It points at `Managed Software Center.exe` in the Cimian install directory. A user can also
+open MSC from a [`cimian://` link](#links) or by clicking one of its notifications. MSC is
+not started by a scheduled task, is not a service, and is not launched by `CimianWatcher`.
 
-MSC takes no command-line arguments of any kind. It also has no single-instance guard, so
-launching it twice gives you two windows.
+The only argument MSC acts on is a `cimian://` link. It runs once per user: launching it
+again brings the open window forward.
 
 ## The window
 
@@ -63,8 +63,8 @@ Two shell behaviours change the window automatically:
   hidden entirely and the app pins itself to the Updates page.
 - **Persistent-reminder mode.** When a pending install or removal has a
   `force_install_after_date` that has already passed, the window becomes always-on-top,
-  cannot be minimised, and jumps to the Updates page. It returns to normal once the pending
-  count reaches zero. `preferences.yaml` also accepts `aggressive_notification_days`
+  cannot be minimised, and jumps to the Updates page. It returns to normal once no pending
+  item is past its date. `preferences.yaml` also accepts `aggressive_notification_days`
   (default 14), but the current build reads it without acting on it.
 
 An administrator can reorder or trim the navigation pane with `sidebar_items` in
@@ -115,7 +115,8 @@ to the Software page filtered to that category. There are no buttons on this pag
 ## My Items
 
 Everything the user has personally chosen: install requests and removal requests, read back
-from the self-service selection file rather than from the catalog. Each row shows the
+from the self-service selections, including choices the client has not taken in yet, rather
+than from the catalog. Each row shows the
 display name, `version • category` and a status label such as "Installed", "Install
 pending", "Will be installed", "Removal pending" or "Installing…".
 
@@ -135,7 +136,7 @@ Header actions:
 | Control | What it does |
 |---|---|
 | **Check Again** | Starts a check-only run |
-| **Install Now** | Starts an install-only run |
+| **Install Now** | Starts one run for the items listed as pending |
 | **Stop** | Asks the running client to stop |
 | **View Log** | Opens the log viewer in a flyout, with a pop-out button |
 
@@ -197,11 +198,13 @@ default layer colour are overridden with a slightly softer charcoal than the Win
 
 MSC never runs `managedsoftwareupdate` itself. Two channels connect them.
 
-**Starting work.** MSC writes `C:\ProgramData\ManagedInstalls\.cimian.bootstrap` containing
-the argument line it wants run. The `CimianWatcher` service polls for that file about every
-ten seconds, deletes it, and launches `managedsoftwareupdate` elevated with those arguments.
-Deletion of the file is MSC's acknowledgement that the run has been picked up; if nothing
-consumes it within thirty seconds the request times out. Concurrent clicks are merged into
+**Starting work.** MSC writes a request file into
+`C:\ProgramData\ManagedInstalls\triggers\` containing the argument line it wants run. The
+`CimianWatcher` service polls that folder about every ten seconds, deletes the file, and
+launches `managedsoftwareupdate` elevated with those arguments, which it accepts only from a
+[fixed list](cimiwatcher#the-args-line). Deletion of the file is MSC's acknowledgement that
+the run has been picked up; if nothing consumes it within thirty seconds, not counting time
+while another run is active, the request times out. Concurrent clicks are merged into
 one run rather than racing a second engine instance, so clicking Install on three items in
 quick succession produces a single run covering all three.
 
@@ -217,10 +220,46 @@ rewrites them.
 
 ## Notifications
 
-MSC raises Windows toast notifications for updates available, install complete, install
-failed, restart required and logout required. Clicking one opens MSC on the item or
-the Updates page. **Restart Now** and **Log Out Now** do nothing yet: the user restarts or
-signs out from the Start menu.
+MSC raises Windows toast notifications for updates available, software up to date, restart
+required and logout required. Clicking one opens MSC.
+
+The restart and logout notifications appear when a run the user started from MSC installs
+or removes something that needs one. That run never restarts the machine by itself. The
+notification offers **Restart Now** or **Log Out Now**, and **Later**.
+
+- Both buttons act as the signed-in user and never force anything. A program with unsaved
+  work holds up the restart or sign-out, and Windows asks the user about it.
+- If Windows refuses, for example because another user is signed in, a second notification
+  says so and the user restarts or signs out from the Start menu.
+- A button clicked after the machine has already restarted, or after the user has signed in
+  again, restarts nothing.
+
+`auto` and `bootstrap` runs schedule their own restart and do not use these buttons; see
+[How Cimian Runs](How-Cimian-Runs).
+
+## Links
+
+`cimian://` links open MSC on a page or an item, from a web page, a mail message, a
+shortcut or the Run box. The installer registers the scheme.
+
+| Link | Opens |
+|---|---|
+| `cimian://item/<name>` | The item's detail page |
+| `cimian://updatedetail/<name>` | The item's detail page, with Updates behind it |
+| `cimian://category/<name>` | The Software page filtered to that category |
+| `cimian://software`, `categories`, `myitems`, `updates`, `history` | That page |
+
+`<name>` is the item's `name` from its pkgsinfo, percent-encoded where needed, as in
+`cimian://item/Google%20Chrome`. Munki's page names work after `cimian://` too:
+`detail-<name>`, `updatedetail-<name>`, `category-<name>`, `category-all` and `notify`,
+with or without `.html`. `filter-…` and `developer-…` open the Software page. The
+`munki://` scheme itself is not registered.
+
+A link can only show a page. No link installs or removes anything, runs a command,
+restarts, signs out or opens a file, and MSC ignores one it cannot read. When there is
+nothing to browse and MSC shows only Updates, a link does not leave that page.
+
+MSC runs once per user: following a link while it is open brings that window forward.
 
 ## The administrator's view
 
@@ -295,16 +334,11 @@ mirrored down automatically; see
 
 ## Limitations
 
-- **`cimian://` deep links do not work.** The URI handling is written and the protocol is
-  declared in a packaged app manifest, but MSC ships unpackaged and nothing registers the
-  scheme, so no `cimian://` link resolves on an installed machine.
-- **Restart Now and Log Out Now do nothing** on a toast.
 - **No screenshots and no release notes.** The panels exist, but the client never publishes
   the data that fills them.
 - **Pre-install, pre-upgrade and pre-uninstall alert dialogs, blocking-application warnings
   and dependency lists are read from `InstallInfo.yaml` but never written into it**, so they
   do not appear.
-- **No single-instance guard** — MSC can be launched more than once.
 - MSC does no work when the `CimianWatcher` service is stopped: requests are written and
   never consumed.
 

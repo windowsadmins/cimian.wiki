@@ -80,7 +80,7 @@ banners:
 | `logo`           | PNG or JPEG shown in the Managed Software Center title bar and in place of the Cimian logo in CimianStatus. Keep it wide and short; it is drawn 20 px high in the title bar.                                                                              |
 | `app_icon`       | `.ico` used for the window and taskbar icon of both apps.                                                                                                                                                                                                 |
 | `sidebar_header` | Image above the sidebar. Defaults to `sidebar_header.png` or `sidebar_header.jpg` when present.                                                                                                                                                           |
-| `banners`        | Software page carousel, in order, up to 10 slides. Without it, every `branding*.png` / `.jpg` / `.jpeg` in `branding\` is shown in name order, as Munki's default showcase does.                                                                          |
+| `banners`        | Software page carousel, in order, up to 10 slides. Without it, every `branding*.png` / `.jpg` / `.jpeg` in `branding\`, or in `client_resources\` when `branding\` has none, is shown in name order, as Munki's default showcase does.                                                                          |
 
 Slides cross-fade every 7.5 seconds, as in Munki; the dots under the banner jump
 to a slide.
@@ -95,7 +95,7 @@ A slide with an `href` opens it when clicked:
 | `cimian://category/<name>`                                                                            | Software page filtered to that category                                   |
 | `cimian://updatedetail/<name>`                                                                        | Update detail page                                                        |
 | `cimian://updates`, `categories`, `myitems`, `history`, `software`                                    | That page                                                                 |
-| `munki://detail-<name>`, `category-<name>`, `updatedetail-<name>`, `updates`, `categories`, `myitems` | The same pages, so links from a Munki `showcase_template.html` carry over |
+| `munki://detail-<name>`, `category-<name>`, `updatedetail-<name>`, `updates`, `categories`, `myitems` | The same pages, with or without `.html`, so links from a Munki `showcase_template.html` carry over |
 | `http://…`, `https://…`                                                                               | Default browser                                                           |
 
 Any other link, including `file:` and `javascript:`, is ignored and the slide is
