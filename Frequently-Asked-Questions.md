@@ -20,9 +20,9 @@ MIME mapping for `.yaml` and every payload extension you ship, because some serv
 ### Can the repository live in cloud object storage?
 
 Yes, provided the bucket is fronted by something that serves plain HTTP `GET` at the same
-path layout. The client validates the URL scheme and accepts only `http` and `https`, so
-`s3://`, `abfss://` and similar native protocols cannot be used, and neither can a UNC share
-or a `file://` path.
+path layout. The client validates the URL scheme, so `s3://`, `abfss://` and similar native
+protocols cannot be used, and neither can a UNC share. A local `file:///` folder is for testing
+only.
 
 Be aware of what is not supported on that path: no storage-provider signed URLs or SAS
 tokens, and no request middleware to generate them. Authentication is HTTP Basic, a bearer
@@ -176,7 +176,7 @@ no schema validation anywhere in the chain, and `makecatalogs` will not warn you
 `unattendend_install: true` parses, publishes, and does nothing.
 
 **The key is real but ignored.** A few keys are written by the authoring tools while the
-client has no property for them: `identifier`, `installer.arguments` (use `installer.args`)
+client has no property for them: `identifier`
 and `installer.identity_name` are carried into the catalog and ignored there, and the
 top-level `installer_type` scalar (use `installer.type`) is dropped by `makecatalogs`. See
 [Supported pkgsinfo Keys](Supported-pkgsinfo-Keys), which lists every one of them.

@@ -46,8 +46,10 @@ common configuration mistake: a misspelled or wrongly-cased key produces no
 error, no log line, and no effect. After any edit, confirm the result with
 `managedsoftwareupdate --show-config`.
 
-`SoftwareRepoURL` must be an `http://` or `https://` URL. No other scheme is
-supported — there is no `file://` and no UNC path support in the fetch path.
+`SoftwareRepoURL` must be an `http://` or `https://` URL. For testing only, it can also be a
+`file:///` URL naming a folder on the computer itself, such as `file:///C:/TestRepo`. The client
+reads nothing outside that folder. It runs as SYSTEM and installs what the folder says to, so do
+not use a folder that standard users can write to. UNC shares are not supported.
 
 ## Configuration keys
 
@@ -115,7 +117,8 @@ configurable from this file. See [Logging](Logging).
 | `SbinInstallerPath` | string | none | Explicit path to the sbin installer executable. When unset, Cimian looks in `C:\Program Files\sbin\installer.exe` and then `C:\Program Files (x86)\sbin\installer.exe`. This key is not consulted by the self-update path, which always uses the first of those two literal paths. |
 | `SbinInstallerTargetRoot` | string | `/` | Value passed to the sbin installer's `--target` argument. |
 | `ForceChocolatey` | bool | `false` | Never use the sbin installer. A `.nupkg` goes straight to Chocolatey, and a `cimipkg`-built MSI goes to `msiexec`. |
-| `PkgRequireSignature` | bool | `false` | Fail a `.pkg` install whose package signature does not verify. An unsigned package still installs. |
+| `PkgRequireSignature` | bool | `false` | Fail a `.pkg` install unless the package is signed with a private key by a signer in `PkgAllowedSigners`. The signature must verify, and the certificate must be a code signing certificate, in date, not revoked and chaining to a root the computer trusts. Unsigned packages and packages signed by an older `cimipkg` are refused. Other installer types are not checked. |
+| `PkgAllowedSigners` | list of string | empty | Signers accepted for `.pkg` files: SHA-1 or SHA-256 certificate thumbprints, or full certificate subjects as Windows shows them. With `PkgRequireSignature` on and this empty, every `.pkg` is refused. A `.pkg` self-update is also refused when `Config.yaml` is missing, unless policy or machine settings supply these values. |
 
 A `.nupkg` payload is installed with the sbin installer when it is present and
 working, and with Chocolatey (`%ProgramData%\chocolatey\bin\choco.exe`) only if the
@@ -156,6 +159,7 @@ addition to whichever header is chosen.
 | `UseClientCertificateCNAsClientIdentifier` | bool | `false` | Use the client certificate's common name as the primary manifest name, ahead of `ClientIdentifier`. |
 | `AdditionalHttpHeaders` | list of string | none | Extra headers sent with every request, each written `Name: value`. See below. |
 | `AdditionalHttpHeadersHttpsOnly` | bool | `false` | Send the repository credential and `AdditionalHttpHeaders` only on `https` requests; a plain `http` request goes without them. |
+| `IgnoreSystemProxies` | bool | `false` | Connect straight to the repository, ignoring the proxy environment variables and the Windows proxy settings. |
 | `ClientResourceURL` | string | `{SoftwareRepoURL}/client_resources` | Where the branding `client_resources` zip is downloaded from. See [Branding Managed Software Center](client-resources-sync). |
 | `ClientResourcesFilename` | string | none | The zip to try first, ahead of the names built from the client's identity. `.zip` is added when it has no extension. |
 
@@ -184,7 +188,8 @@ Kerberos) or shared-access-signature tokens.
 
 #### Proxy
 
-There is no proxy key in `Config.yaml`. Every request uses .NET's default proxy:
+Every request uses .NET's default proxy, unless `IgnoreSystemProxies: true` is set, which
+connects straight to the repository and ignores both of these:
 
 1. The environment variables `HTTPS_PROXY`, `HTTP_PROXY` and `ALL_PROXY`, with the hosts
    that need no proxy in `NO_PROXY`, separated by commas.

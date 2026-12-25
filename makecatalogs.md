@@ -141,7 +141,7 @@ These also print a warning, leave the catalog as it is and do not affect the exi
   `check`, `install_window` and `unused_software_removal_info`. A near miss names the key
   you probably meant, such as `OnDemand` for `on_demand`. Keys starting with an underscore
   and `notes` are yours to use.
-- **`installer.arguments`**, which clients do not read. Use `args`.
+- **`installer.arguments` beside `installer.args`**: clients use `args`.
 - **Unrecognised values** of `restart_action` and `restart_action_for_uninstall` (spelling
   and capitals matter), `installer.type`, the `type` of an `uninstaller` or `installs`
   entry, and `supported_architectures`.
@@ -151,7 +151,8 @@ These also print a warning, leave the catalog as it is and do not affect the exi
 ### What is never checked
 - **Catalog names.** A `catalogs:` entry that no manifest references simply
   creates a catalog file nobody downloads.
-- **Icons, categories and script contents.** None are resolved or verified.
+- **Icons, categories and script contents.** None are verified. An icon that is in `icons/` has
+  its SHA-256 recorded as `icon_hash`.
 
 ## What it writes
 

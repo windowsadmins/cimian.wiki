@@ -49,8 +49,8 @@ Serving is the same idea and simpler: plain HTTP or HTTPS GETs at fixed paths, n
 component. Cimian supports HTTP Basic, a bearer token, and mutual TLS, and
 `AdditionalHttpHeaders` adds fixed headers to every request, much like Munki's setting of the
 same name. It does **not** support Windows Integrated authentication or
-any storage-provider signed-URL scheme, and it rejects every URL scheme except `http` and
-`https` — there is no `file://` or UNC repo. See
+any storage-provider signed-URL scheme. A `file:///` folder on the computer itself works for
+testing, as Munki's `file://` does; there is no UNC or network-share repo. See
 [The Cimian Repository](The-Cimian-Repository) and
 [Securing The Repository](Securing-The-Repository).
 
@@ -80,12 +80,19 @@ Full reference: [Manifests](Manifests).
 
 ## pkgsinfo keys that transfer
 
+Installer arguments go in `installer.args`. `installer.arguments`, which the import tools write,
+is read too when `args` is empty.
+
 These behave as you expect: `name`, `display_name`, `version`, `description`, `category`,
 `developer`, `icon_name`, `catalogs`, `requires`, `update_for`, `supported_architectures`,
 `minimum_os_version`, `maximum_os_version`, `blocking_applications`, `unattended_install`,
 `unattended_uninstall`, `force_install_after_date`, `precache`, `installs`,
 `preinstall_script`, `postinstall_script`, `preuninstall_script`, `postuninstall_script`,
-`installcheck_script`, `uninstallcheck_script`, `restart_action`, and `OnDemand`.
+`installcheck_script`, `uninstallcheck_script`, `restart_action`, `installed_size`, and `OnDemand`.
+
+`installed_size` is in kilobytes, as in Munki. With it, an item is deferred unless the download,
+the installed size and 100 MB are free. Without it, twice `installer.size` must be free. Cimian's
+import tools do not fill it in; add it by hand.
 
 `installcheck_script` keeps Munki's polarity: **exit 0 means the install is needed**, a
 non-zero exit means it is not. Note that this is the inverse of an Intune Win32 detection
@@ -165,6 +172,13 @@ an MSI or EXE installer type, an `installs` MSI entry with a `product_code`, an 
 MSIX entry with an `identity_name`, or a `check.registry.name`. Any MSI is removable whether
 or not a ProductCode is declared, because removal can fall back to the registry
 `UninstallString`. See [Uninstalling Software](Uninstalling-Software).
+
+Removal takes dependents with it as `processRemoval` does: installed items that require the item
+go first, installed `update_for` items go with it, and the item stays if a dependent is a managed
+install or is not removable. It differs in being more cautious: a refused item takes no dependent
+with it, a dependent whose status check fails keeps the item, nothing unasked for is removed on a
+run where a manifest could not be fetched, and neither automatic removal nor a user's removal takes
+what a mandated item requires.
 
 ## Conditions
 
@@ -278,8 +292,8 @@ script contents. See [makecatalogs](makecatalogs#what-it-validates).
 `installer.hash`, the same digest the client verifies, and so reads every payload in full. It
 is off by default.
 
-**Postflight is weaker than Munki's.** It runs after check-only runs as Munki's does, but not
-after an unhandled exception, and a non-zero exit is logged as a warning and changes nothing.
+**A failed postflight changes nothing.** Postflight runs after check-only runs and after a run
+that hits an unexpected error, as Munki's does, but a non-zero exit is only logged as a warning.
 Preflight is stopped after 10 minutes and postflight after 15, so a hanging script delays a
 run rather than blocking it forever. See [Preflight And Postflight Scripts](Preflight-And-Postflight-Scripts).
 
@@ -288,10 +302,9 @@ Munki's display, find, copy, rename, delete, catalog, included manifest and
 move-to-uninstall commands. `conditional_items` are still edited by hand. See
 [manifestutil](manifestutil).
 
-**The proxy works differently.** Munki follows the Mac's system proxy unless
+**The proxy comes from a different place.** Both follow the system proxy unless
 `IgnoreSystemProxies` is set. Cimian reads the `HTTPS_PROXY` and `NO_PROXY` environment
-variables first, then the Windows proxy settings of the SYSTEM account, and has no key to
-ignore them. See [Client Configuration](Client-Configuration#proxy).
+variables first, then the Windows proxy settings of the SYSTEM account. See [Client Configuration](Client-Configuration#proxy).
 
 ## Worth porting back to Munki
 
@@ -311,9 +324,10 @@ component, large touches the whole run.
 | Duplicate check: warns about two items in one catalog that a client cannot tell apart | `cli/makecatalogs/Services/CatalogBuilder.cs` | `makecatalogs` does not check | Small |
 | [Variables](Introduction-To-pkgsinfo-Files#variables): a value used several times in a pkgsinfo is written once, and `makecatalogs` fills it in. [Shared templates](Introduction-To-pkgsinfo-Files#shared-templates) let many packages, such as one per printer, use one definition | `shared/core/Services/PkgsInfoVariables.cs` | No such key. AutoPkg recipes can fill in values before the import | Small |
 
-**Icons have no hashes.** `makecatalogs` records no `icon_hash`; the client asks the server
-whether each icon has changed instead. [iconimporter](iconimporter) writes one icon per item,
-where Munki's numbers several when a package holds several applications.
+**Icons.** `makecatalogs` records `icon_hash` as Munki's does, and a client whose copy matches
+does not ask the server about that icon. Run `makecatalogs` after changing an icon.
+[iconimporter](iconimporter) writes one icon per item, where Munki's numbers several when a
+package holds several applications.
 
 ## Porting a repo: the short version
 
