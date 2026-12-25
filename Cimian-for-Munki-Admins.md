@@ -184,8 +184,7 @@ parentheses for grouping. `LIKE` is an anchored, case-insensitive `*` and `?` wi
 `IN` takes a list such as `domain IN ["A", "B"]` or `{"A", "B"}`, a single `=` means `==`, and
 `conditional_items` nest. Several NSPredicate habits break here:
 
-- `IN` does not work on a list fact such as `catalogs`, and `ANY` accepts only `==`, `!=` and
-  `CONTAINS`.
+- `ANY` accepts only `==`, `!=` and `CONTAINS`.
 - A value containing a space, a backslash, an asterisk or other punctuation must be quoted.
   Hyphens and dots are fine after the first character.
 - Modifiers such as `[c]` and operators such as `MATCHES` or `BETWEEN` are not supported.
@@ -195,9 +194,9 @@ parentheses for grouping. `LIKE` is an anchored, case-insensitive `*` and `?` wi
 - An unknown fact name resolves to null, which compares equal to `""`. There is no
   undefined-fact error.
 
-Fact names are Cimian's own — `hostname`, `arch`, `os_version`, `os_vers_major`, `domain`,
-`machine_type`, `machine_model`, `joined_type`, `catalogs`, and a set of hardware facts.
-There is no `serial_number` fact and no `free_disk_space` fact. Admin-supplied conditions
+Fact names are Cimian's own — `hostname`, `serial_number`, `arch`, `os_version`,
+`os_vers_major`, `domain`, `machine_type`, `machine_model`, `joined_type`, `date`,
+`catalogs`, and a set of hardware facts. There is no `free_disk_space` fact. Admin-supplied conditions
 work the way Munki's do: executables in `C:\ProgramData\ManagedInstalls\conditions\` whose
 stdout lines are parsed as `key=value`, except that they are PowerShell, batch or EXE, each
 gets 30 seconds, and a non-zero exit discards all of that script's output.
@@ -270,11 +269,10 @@ unrelated MSI packaging key.)
 reported as externally managed, and no action of any kind is taken on them. See
 [Managed Profiles And Managed Apps](Managed-Profiles-And-Managed-Apps).
 
-**`makecatalogs` validates little.** It leaves out a pkgsinfo with no `name`, and warns about
-a missing `version` and about two items in one catalog that clients cannot tell apart. It does
-not check `installs` entries, architecture strings, `restart_action` spellings or version
-strings. Apart from `supersedes`, a key it does not know is copied into the catalog with no warning, so a misspelled
-key looks like any other and does nothing on the client.
+**`makecatalogs` only warns.** Like Munki's it warns about a missing installer, and it also
+warns about unknown or misspelled keys, unrecognised values and `requires` or `update_for`
+targets that do not exist. It still publishes the item. It does not check version strings or
+script contents. See [makecatalogs](makecatalogs#what-it-validates).
 
 **`makecatalogs --hash_check` is slow.** It compares each payload's SHA-256 with
 `installer.hash`, the same digest the client verifies, and so reads every payload in full. It
@@ -285,10 +283,10 @@ after an unhandled exception, and a non-zero exit is logged as a warning and cha
 Preflight is stopped after 10 minutes and postflight after 15, so a hanging script delays a
 run rather than blocking it forever. See [Preflight And Postflight Scripts](Preflight-And-Postflight-Scripts).
 
-**`manifestutil` edits only the package sections.** It adds to and removes from the four
-package lists, and keeps every other key when it saves. `conditional_items`,
-`featured_items`, `default_installs`, `managed_profiles` and `managed_apps` are edited by
-hand.
+**`manifestutil` takes options, not subcommands, and has no interactive shell.** It covers
+Munki's display, find, copy, rename, delete, catalog, included manifest and
+move-to-uninstall commands. `conditional_items` are still edited by hand. See
+[manifestutil](manifestutil).
 
 **The proxy works differently.** Munki follows the Mac's system proxy unless
 `IgnoreSystemProxies` is set. Cimian reads the `HTTPS_PROXY` and `NO_PROXY` environment

@@ -220,8 +220,9 @@ rewrites them.
 
 ## Notifications
 
-MSC raises Windows toast notifications for updates available, software up to date, restart
-required and logout required. Clicking one opens MSC.
+MSC raises Windows toast notifications for updates available, software up to date,
+installation or removal complete or failed, restart required and logout required. Clicking
+one opens MSC.
 
 The restart and logout notifications appear when a run the user started from MSC installs
 or removes something that needs one. That run never restarts the machine by itself. The
@@ -336,9 +337,8 @@ mirrored down automatically; see
 
 - **No screenshots and no release notes.** The panels exist, but the client never publishes
   the data that fills them.
-- **Pre-install, pre-upgrade and pre-uninstall alert dialogs, blocking-application warnings
-  and dependency lists are read from `InstallInfo.yaml` but never written into it**, so they
-  do not appear.
+- **Pre-install, pre-upgrade and pre-uninstall alert dialogs and dependency lists are read
+  from `InstallInfo.yaml` but never written into it**, so they do not appear.
 - MSC does no work when the `CimianWatcher` service is stopped: requests are written and
   never consumed.
 

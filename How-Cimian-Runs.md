@@ -8,8 +8,9 @@ change the cadence.
 
 ## Scheduled tasks
 
-Installing Cimian registers one scheduled task. It runs as `SYSTEM` with the
-highest privileges and is hidden from the default Task Scheduler view.
+Installing Cimian registers two scheduled tasks: the hourly run below, and
+`Cimian Watchdog`, which checks the installation every four hours. Both run as
+`SYSTEM` with the highest privileges.
 
 ### Cimian Managed Software Update Hourly
 
@@ -38,8 +39,8 @@ three-hour first run is not joined by two more.
 directory and writes `%ProgramData%\ManagedInstalls\cimian_selfcheck.json`
 describing what it found. It exits `0` when healthy, `2` when a binary is missing,
 and `3` when it could not write the marker or hit an unexpected error. It reports
-only; it installs and repairs no program files. The installer does not schedule
-it.
+only; it installs and repairs no program files. The `Cimian Watchdog` task runs
+it every four hours.
 
 ## The watcher service and trigger files
 
@@ -84,8 +85,9 @@ service start, on every 10-second poll when the machine is idle, and immediately
 after any flag-triggered run finishes. See [Updating Cimian](Updating-Cimian).
 
 `.cimian.bootstrap` at the root does double duty: it is both the GUI trigger file and the
-persistent bootstrap-mode flag. Because the service deletes it before launching
-the client, a service-triggered run does not see itself as a bootstrap run.
+persistent bootstrap-mode flag. The service leaves a flag written by
+`--set-bootstrap-mode` in place, so that run is a bootstrap run; any other flag is
+deleted before the client starts.
 
 ## On-demand runs
 
@@ -157,8 +159,8 @@ In order:
 2. Drain package-script output stranded by a previous interrupted run.
 3. Check for administrative rights; abort if absent.
 4. Create the working directories and normalise their casing.
-5. Empty the local `catalogs` and `manifests` directories, so nothing from a previous run
-   is reused.
+5. Empty the local `manifests` directory, and remove anything in `catalogs` that is not a
+   cached catalog only administrators can change.
 6. Run the preflight script, then reload configuration and rebuild the repository
    clients, because preflight may have rewritten `SoftwareRepoURL` or
    `ClientIdentifier`. See [Preflight and Postflight Scripts](Preflight-And-Postflight-Scripts).
